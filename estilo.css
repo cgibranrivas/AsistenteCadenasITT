@@ -282,6 +282,85 @@ body {
     background: var(--tec-verde) !important;
 }
 
+/* Chat */
+.gradio-container .chat {
+    border: 1px solid var(--border) !important;
+    border-radius: 0.75rem !important;
+    background: var(--background) !important;
+}
+
+.gradio-container .chat .message.user {
+    background: var(--primary-soft) !important;
+    border-color: var(--border) !important;
+}
+
+.gradio-container .chat .message.bot {
+    background: var(--card) !important;
+    border-color: var(--border) !important;
+}
+
+.gradio-container .chat .prose {
+    font-size: 0.9375rem !important;
+    line-height: 1.65 !important;
+}
+
+.gradio-container .ejemplo {
+    flex: 1 1 14rem;
+    min-width: 0 !important;
+    white-space: normal !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+}
+
+.gradio-container .entrada :is(textarea, input) {
+    padding: 0.625rem 0.75rem !important;
+    border: 1px solid var(--control) !important;
+    border-radius: 0.5rem !important;
+    background: var(--card) !important;
+}
+
+/* Guía: ancho de lectura cómodo y jerarquía clara */
+.guia .prose,
+.guia.prose {
+    max-width: 70ch;
+    font-size: 1rem !important;
+    line-height: 1.7 !important;
+}
+
+.guia h2 {
+    margin: 1.75rem 0 0.5rem !important;
+    padding-bottom: 0.375rem;
+    border-bottom: 1px solid var(--border);
+    font-size: 1.125rem !important;
+    font-weight: 700 !important;
+    color: var(--primary) !important;
+}
+
+.guia h3 {
+    margin: 1.25rem 0 0.125rem !important;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    color: var(--etiqueta) !important;
+}
+
+.guia p {
+    margin: 0.375rem 0 !important;
+}
+
+.guia ul {
+    margin: 0.375rem 0 !important;
+    padding-left: 1.25rem !important;
+    list-style: disc outside !important;
+}
+
+.guia li {
+    margin: 0.25rem 0 !important;
+}
+
+.guia li::marker {
+    color: var(--primary);
+}
+
 /* Plan por semestre */
 .plan h3 {
     margin: 1.25rem 0 0.5rem !important;
