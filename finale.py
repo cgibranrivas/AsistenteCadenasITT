@@ -1,194 +1,173 @@
+"""Asistente institucional del Instituto Tecnológico de Tepic. Punto de entrada: interfaz web con Gradio."""
+import os
+import time
 from pathlib import Path
 
-import gradio as gr
-import pandas as pd
-import pymupdf
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_openai import ChatOpenAI
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 
+import gradio as gr
+from openai import OpenAIError
+
+from agente import Agente, mensaje_error
+from buscador import cargar
 from estilo import ENCABEZADO, HEAD, crear_tema, ficha_error, ficha_kardex, leyenda, titulo
+from guia import guia_markdown, plan_markdown, resumen_para_modelo
 from kardex import KardexInvalido, leer_kardex
+from perfiles import AUTOMATICO, OPCIONES, PERFILES
 from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, cargar_reticulas, plan_a_texto, planificar
 
 BASE = Path(__file__).parent
-
-#region Fuentes
 CSV_RETICULAS = BASE / "_SELECT_c_carrera_c_reticula_c_nombre_reducido_AS_carrera_nombre_202611291417.csv"
 
-# Documentos de apoyo opcionales (lineamientos, competencias, temarios...) asociados a una retícula
-PDFS_APOYO = {
-    BASE / "Competencias previas ISC+Desarrollo Full Stack.pdf": {"carrera": "L05", "reticula": "4"},
-}
-
+inicio = time.perf_counter()
 reticulas = cargar_reticulas(CSV_RETICULAS)
-print("Materias en retículas:", len(reticulas))
+agente = Agente(cargar(BASE / "datos" / "conocimiento.json", reticulas))
+print(f"Información lista en {time.perf_counter() - inicio:.1f} s")
+
+BIENVENIDA = ("¡Hola! Soy el asistente del **Instituto Tecnológico de Tepic**. Puedo orientarte si eres aspirante, "
+              "estudiante, egresado o docente. ¿Qué necesitas saber?")
+VACIA = "*Sube tu kardex y pulsa «Generar guía» para ver tu ruta de egreso.*"
+
+
+#region Chat
+def preguntas_de(perfil):
+    if perfil in PERFILES:
+        return list(PERFILES[perfil].escenarios)
+    return [p.escenarios[0] for p in PERFILES.values()][:3]
+
+
+def texto_de(contenido) -> str:
+    """Gradio puede devolver el contenido como texto o como lista de bloques."""
+    if isinstance(contenido, str):
+        return contenido
+    return " ".join(b.get("text", "") for b in contenido if isinstance(b, dict))
+
+
+def conversar(pregunta, historial, perfil, plan_texto):
+    pregunta = (pregunta or "").strip()[:600]
+    if not pregunta:
+        yield historial, "", gr.skip()
+        return
+    # La bienvenida no aporta a la memoria del modelo
+    previos = [{"role": m["role"], "content": texto_de(m["content"])} for m in historial]
+    previos = [m for m in previos if m["content"] != BIENVENIDA]
+    elegido = None if perfil == AUTOMATICO else perfil
+    ctx = agente.preparar(pregunta, elegido, previos, plan_texto)
+    aviso = ""
+    if not elegido and ctx.perfil:
+        aviso = f"Perfil detectado: **{PERFILES[ctx.perfil].nombre}**"
+    historial = historial + [{"role": "user", "content": pregunta},
+                             {"role": "assistant", "content": "Consultando la información del ITT…"}]
+    yield historial, "", aviso
+    try:
+        for parcial in agente.responder(pregunta, ctx, previos):
+            historial[-1]["content"] = parcial
+            yield historial, "", gr.skip()
+    except OpenAIError as e:
+        historial[-1]["content"] = mensaje_error(e)
+        yield historial, "", gr.skip()
 #endregion
 
-#region Documentos para RAG
-docs = [
-    Document(
-        page_content=(f"{r.carrera_nombre}, retícula {r.reticula}. Materia {r.materia} - {r.materia_nombre}. "
-                      f"Semestre {r.semestre_reticula} de la retícula, {r.creditos_materia} créditos. "
-                      f"Especialidad: {r.nombre_especialidad or 'tronco común'}. "
-                      f"Prerrequisitos: {r.prerrequisitos or 'ninguno'}."),
-        metadata={"carrera": r.carrera, "reticula": r.reticula, "especialidad": r.especialidad,
-                  "fuente": "reticula"},
-    )
-    for r in reticulas.itertuples()
-]
 
-splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
-for ruta, meta in PDFS_APOYO.items():
-    if not ruta.exists():
-        print("No se encontró el documento de apoyo:", ruta.name)
-        continue
-    with pymupdf.open(ruta) as pdf:
-        texto = "\n".join(p.get_text() for p in pdf)
-    docs += splitter.split_documents([Document(page_content=texto, metadata={**meta, "fuente": ruta.name})])
-print("Documentos para RAG:", len(docs))
-#endregion
-
-#region Embeddings locales
-embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/paraphrase-multilingual-mpnet-base-v2")
-vectorstore = Chroma.from_documents(documents=docs, collection_name="reticulas", embedding=embeddings)
-
-
-def recuperar(pregunta: str, carrera: str, reticula: str, k: int = 6) -> list[Document]:
-    """Busca solo dentro de la retícula del alumno."""
-    filtro = {"$and": [{"carrera": carrera}, {"reticula": reticula}]}
-    return vectorstore.similarity_search(pregunta, k=k, filter=filtro)
-#endregion
-
-#region Gemma desde LM Studio
-llm = ChatOpenAI(
-    base_url="http://localhost:1234/v1",
-    api_key="lm-studio",
-    model="google/gemma-4-e4b",
-    temperature=0,
-)
-#endregion
-
-#region Prompt
-template = """
-Eres un asesor académico del Tecnológico Nacional de México.
-Redacta una guía para que el alumno termine su carrera y su especialidad.
-Usa ÚNICAMENTE el PLAN CALCULADO y el CONTEXTO. Reglas:
-- No agregues, quites ni cambies de semestre ninguna materia del plan calculado.
-- Explica por qué cada semestre lleva esas materias (seriación, cadena crítica, requisitos de
-  servicio social y residencia) y cuántos créditos suma.
-- Menciona todas las advertencias.
-- Si el alumno hizo una pregunta, respóndela al final; si la respuesta no está en el plan ni en el
-  contexto responde exactamente: "No dispongo de información suficiente para responder."
-Texto plano, máximo 350 palabras.
-
-PLAN CALCULADO:
-{plan}
-
-CONTEXTO:
-{context}
-
-PREGUNTA DEL ALUMNO:
-{question}
-
-Guía:
-"""
-chain = ChatPromptTemplate.from_template(template) | llm | StrOutputParser()
-#endregion
-
-#region Lógica
-def plan_a_markdown(plan) -> str:
-    if not plan.semestres and not plan.sin_ubicar:
-        return "No quedan materias pendientes en la retícula."
-    partes = []
-    for s in plan.semestres:
-        filas = "\n".join(f"| {m['clave']} | {m['nombre']} | {m['creditos']} | {m['semestre_reticula']} |"
-                          for m in s["materias"])
-        partes.append(f"### Semestre {s['semestre']} — {s['creditos']} créditos\n"
-                      f"| Clave | Materia | Créditos | Sem. retícula |\n|---|---|---|---|\n{filas}")
-    if plan.sin_ubicar:
-        partes.append("### Sin ubicar\n" + "\n".join(f"- {m['clave']} {m['nombre']}" for m in plan.sin_ubicar))
-    if plan.advertencias:
-        partes.append("### Advertencias\n" + "\n".join(f"- {a}" for a in plan.advertencias))
-    return "\n\n".join(partes)
-
-
-def generar_guia(archivo, pregunta, creditos_max, max_semestres):
-    vacio = ("", "", pd.DataFrame(), "")
+#region Guía
+def generar_guia(archivo, creditos_max, max_semestres):
     if not archivo:
         mensaje = "Sube el PDF de tu kardex («Seguimiento del alumno»)."
         gr.Warning(mensaje)
-        return (ficha_error(mensaje), *vacio)
+        yield ficha_error(mensaje), VACIA, "", ""
+        return
     try:
         kardex = leer_kardex(archivo)
         plan = planificar(reticulas, kardex, creditos_max=int(creditos_max), max_semestres=int(max_semestres))
     except (KardexInvalido, ValueError) as e:
         gr.Warning("El kardex no es válido. Revisa el archivo e inténtalo de nuevo.")
-        return (ficha_error(f"Kardex no válido: {e}"), *vacio)
+        yield ficha_error(f"Kardex no válido: {e}"), VACIA, "", ""
+        return
 
-    tabla = pd.DataFrame([{"Periodo": m.periodo, "Clave": m.clave, "Materia": m.nombre,
-                           "Créditos": m.creditos, "Calificación": m.calificacion,
-                           "Evaluación": m.evaluacion, "Aprobada": "Sí" if m.aprobada else "No"}
-                          for m in kardex.materias])
-
-    estado = ficha_kardex(kardex, plan)
+    # La guía se muestra de inmediato; el modelo solo agrega las recomendaciones del final
+    ficha, guia, tablas = ficha_kardex(kardex, plan), guia_markdown(plan, kardex), plan_markdown(plan)
     texto_plan = plan_a_texto(plan, kardex)
-    consulta = pregunta.strip() or f"materias pendientes y seriación de {plan.nombre_especialidad}"
-    recuperados = recuperar(consulta, plan.carrera, plan.reticula)
-    contexto = "\n\n".join(d.page_content for d in recuperados)
-    fragmentos = "".join(f"\n\n========== Documento {i + 1} ({d.metadata.get('fuente')}) ==========\n"
-                         f"{d.page_content[:1200]}" for i, d in enumerate(recuperados))
-
+    if not plan.semestres:
+        yield ficha, guia, tablas, texto_plan
+        return
+    encabezado = "\n\n## Recomendaciones del asesor\n\n"
+    yield ficha, guia + encabezado + "*Escribiendo recomendaciones…*", tablas, texto_plan
     try:
-        guia = chain.invoke({"plan": texto_plan, "context": contexto,
-                             "question": pregunta.strip() or "(sin pregunta)"})
-    except Exception as e:  # LM Studio apagado o sin el modelo cargado
-        guia = f"No se pudo consultar el modelo en LM Studio ({e}).\n\nPlan calculado:\n\n{texto_plan}"
-
-    return estado, guia, plan_a_markdown(plan), tabla, fragmentos
+        for parcial in agente.recomendar(resumen_para_modelo(plan, kardex)):
+            yield gr.skip(), guia + encabezado + parcial, gr.skip(), gr.skip()
+    except OpenAIError as e:
+        yield gr.skip(), guia + encabezado + f"*{mensaje_error(e)}*", gr.skip(), gr.skip()
 #endregion
 
+
 #region Interfaz
-with gr.Blocks(title="Asesor de retícula") as demo:
+with gr.Blocks(title="Asistente institucional ITT") as demo:
+    plan_texto = gr.State("")
     gr.HTML(ENCABEZADO, padding=False)
-    gr.HTML(titulo("Planea tu egreso", "Sube tu kardex («Seguimiento del alumno» en PDF) para calcular una ruta "
-                   "que te permita terminar tu especialidad en los semestres que te quedan."), padding=False)
+    gr.HTML(titulo("¿En qué te ayudamos?", "Resuelve tus dudas sobre el Instituto Tecnológico de Tepic o sube tu "
+                   "kardex para planear tu egreso."), padding=False)
+
     with gr.Column(elem_classes="seccion"):
-        leyenda("Tu información")
+        leyenda("Pregunta al asistente")
+        perfil = gr.Radio(OPCIONES, value=AUTOMATICO, label="¿Quién consulta?")
+        chat = gr.Chatbot([{"role": "assistant", "content": BIENVENIDA}], show_label=False, height=420,
+                          elem_classes="chat", buttons=[])
+        aviso_perfil = gr.Markdown(elem_classes="aviso-perfil")
         with gr.Row():
-            archivo = gr.File(label="Kardex (PDF)", file_types=[".pdf"], type="filepath")
+            botones = [gr.Button(q, size="sm", elem_classes="ejemplo") for q in preguntas_de(AUTOMATICO)]
+        with gr.Row():
+            pregunta = gr.Textbox(show_label=False, label="Tu pregunta", placeholder="Escribe tu pregunta…",
+                                  scale=8, container=False, max_length=600,
+                                  elem_classes="entrada")
+            enviar = gr.Button("Enviar", variant="primary", scale=1, min_width=110)
+
+    with gr.Column(elem_classes="seccion"):
+        leyenda("Planea tu egreso")
+        with gr.Row():
+            archivo = gr.File(label="Kardex («Seguimiento del alumno» en PDF)", file_types=[".pdf"],
+                              type="filepath", height=170)
             with gr.Column():
-                pregunta = gr.Textbox(label="Pregunta (opcional)", lines=2,
-                                      placeholder="¿Puedo hacer la residencia junto con el servicio social?")
                 creditos_max = gr.Slider(20, 36, value=CREDITOS_MAX_SEM, step=1,
                                          label="Máximo de créditos por semestre")
                 max_semestres = gr.Slider(9, 14, value=MAX_SEMESTRES, step=1, label="Semestre límite")
         boton = gr.Button("Generar guía", variant="primary", size="lg", elem_classes="accion")
-    estado = gr.HTML(padding=False)
-    with gr.Column(elem_classes="seccion"):
-        leyenda("Resultados")
+        estado = gr.HTML(padding=False)
         with gr.Tab("Guía"):
-            salida_guia = gr.Textbox(label="Guía generada por el modelo", lines=16)
+            salida_guia = gr.Markdown(VACIA, elem_classes="guia")
         with gr.Tab("Plan por semestre"):
             salida_plan = gr.Markdown(elem_classes="plan")
-        with gr.Tab("Kardex leído"):
-            salida_kardex = gr.Dataframe(interactive=False)
-        with gr.Tab("Fragmentos recuperados"):
-            salida_frag = gr.Textbox(label="Contexto RAG", lines=18)
 
-    # El botón se bloquea mientras se genera para no encolar la misma consulta dos veces
+    perfil.change(lambda p: [gr.Button(q) for q in preguntas_de(p)] + [""], perfil, [*botones, aviso_perfil],
+                  queue=False)
+
+    # Mientras responde se bloquea la entrada: el modelo local atiende una consulta a la vez
+    controles = [enviar, pregunta, *botones]
+
+    def bloquear():
+        return [gr.update(interactive=False)] * len(controles)
+
+    def liberar():
+        return [gr.update(interactive=True)] * len(controles)
+
+    salidas = [chat, pregunta, aviso_perfil]
+    gr.on([enviar.click, pregunta.submit], bloquear, outputs=controles, queue=False).then(
+        conversar, [pregunta, chat, perfil, plan_texto], salidas, concurrency_id="modelo", concurrency_limit=1,
+        show_progress="hidden",
+    ).then(liberar, outputs=controles, queue=False)
+    for b in botones:
+        b.click(bloquear, outputs=controles, queue=False).then(
+            conversar, [b, chat, perfil, plan_texto], salidas, concurrency_id="modelo", show_progress="hidden",
+        ).then(liberar, outputs=controles, queue=False)
+
     boton.click(
-        fn=lambda: gr.Button(value="Generando guía…", interactive=False), outputs=boton,
+        lambda: gr.Button(value="Generando guía…", interactive=False), outputs=boton, queue=False,
     ).then(
-        fn=generar_guia, inputs=[archivo, pregunta, creditos_max, max_semestres],
-        outputs=[estado, salida_guia, salida_plan, salida_kardex, salida_frag],
+        generar_guia, [archivo, creditos_max, max_semestres], [estado, salida_guia, salida_plan, plan_texto],
+        concurrency_id="modelo", show_progress="hidden",
     ).then(
-        fn=lambda: gr.Button(value="Generar guía", interactive=True), outputs=boton,
+        lambda: gr.Button(value="Generar guía", interactive=True), outputs=boton, queue=False,
     )
 #endregion
 
-demo.launch(theme=crear_tema(), head=HEAD)
+if __name__ == "__main__":
+    demo.launch(theme=crear_tema(), head=HEAD)

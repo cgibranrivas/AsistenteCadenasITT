@@ -183,7 +183,7 @@ def planificar(ret: pd.DataFrame, kardex: Kardex, *, semestre_inicio: int | None
             break
         disponibles = sorted(
             (c for c in restantes if permitida(c, hechas, acumulados)),
-            key=lambda c: (-cadena[c], info[c].semestre_reticula, -info[c].creditos_materia))
+            key=lambda c: (-cadena[c], info[c].semestre_reticula, -info[c].creditos_materia, c))
         carga, cr = [], 0
         for c in disponibles:
             if cr + info[c].creditos_materia <= creditos_max:
