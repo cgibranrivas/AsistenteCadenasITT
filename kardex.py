@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pymupdf  # PyMuPDF
 
+pymupdf.TOOLS.mupdf_display_errors(False)  # los PDFs dañados se reportan con KardexInvalido, no en consola
+
 MAX_BYTES = 5 * 1024 * 1024      # 5 MB: el kardex real pesa ~450 KB
 MAX_PAGINAS = 15
 CALIF_MINIMA = 70                # calificación mínima aprobatoria TecNM
@@ -211,15 +213,17 @@ def leer_kardex(ruta: str | Path) -> Kardex:
     kardex = Kardex(m_ctrl.group(1), m_plan.group(1), semestre, carrera_esp, materias,
                     advertencias=advertencias)
 
-    # 6. Totales del pie (si están): deben coincidir con lo calculado
-    if m := (RE_CRED_TOTAL.search(texto_plano) or RE_CRED_TOTAL.search(texto)):
-        kardex.creditos_reportados = int(m.group(1))
-        if kardex.creditos_reportados != kardex.creditos_aprobados:
-            raise KardexInvalido(
-                f"El total de créditos aprobados del PDF ({kardex.creditos_reportados}) no coincide "
-                f"con la suma de las materias ({kardex.creditos_aprobados}).")
-    else:
-        advertencias.append("No se encontró el total de créditos en el pie del kardex; se usó la suma de materias.")
+    # 6. Totales del pie: obligatorios (si faltan, el PDF está incompleto: le faltan páginas
+    #    o el archivo se cortó) y deben coincidir con lo calculado
+    m = RE_CRED_TOTAL.search(texto_plano) or RE_CRED_TOTAL.search(texto)
+    if not m:
+        raise KardexInvalido("El kardex está incompleto: no se encontró el pie con el total de "
+                             "créditos aprobados (¿faltan páginas o el archivo está dañado?).")
+    kardex.creditos_reportados = int(m.group(1))
+    if kardex.creditos_reportados != kardex.creditos_aprobados:
+        raise KardexInvalido(
+            f"El total de créditos aprobados del PDF ({kardex.creditos_reportados}) no coincide "
+            f"con la suma de las materias ({kardex.creditos_aprobados}).")
     if m := (RE_AVANCE.search(texto_plano) or RE_AVANCE.search(texto)):
         kardex.avance_reportado = float(m.group(1))
 
