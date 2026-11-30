@@ -11,6 +11,7 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_openai import ChatOpenAI
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from estilo import ENCABEZADO, HEAD, crear_tema, ficha_error, ficha_kardex, leyenda, titulo
 from kardex import KardexInvalido, leer_kardex
 from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, cargar_reticulas, plan_a_texto, planificar
 
@@ -119,24 +120,22 @@ def plan_a_markdown(plan) -> str:
 def generar_guia(archivo, pregunta, creditos_max, max_semestres):
     vacio = ("", "", pd.DataFrame(), "")
     if not archivo:
-        return ("**Sube el PDF de tu kardex (Seguimiento del alumno).**", *vacio)
+        mensaje = "Sube el PDF de tu kardex («Seguimiento del alumno»)."
+        gr.Warning(mensaje)
+        return (ficha_error(mensaje), *vacio)
     try:
         kardex = leer_kardex(archivo)
         plan = planificar(reticulas, kardex, creditos_max=int(creditos_max), max_semestres=int(max_semestres))
     except (KardexInvalido, ValueError) as e:
-        return (f"**Kardex no válido:** {e}", *vacio)
+        gr.Warning("El kardex no es válido. Revisa el archivo e inténtalo de nuevo.")
+        return (ficha_error(f"Kardex no válido: {e}"), *vacio)
 
     tabla = pd.DataFrame([{"Periodo": m.periodo, "Clave": m.clave, "Materia": m.nombre,
                            "Créditos": m.creditos, "Calificación": m.calificacion,
                            "Evaluación": m.evaluacion, "Aprobada": "Sí" if m.aprobada else "No"}
                           for m in kardex.materias])
 
-    estado = (f"**Kardex válido.** No. control {kardex.no_control} · {plan.carrera_nombre} "
-              f"(retícula {plan.reticula}) · {plan.nombre_especialidad or 'sin especialidad'} · "
-              f"semestre {kardex.semestre} · {plan.creditos_aprobados}/{plan.creditos_totales} créditos")
-    if plan.semestre_egreso:
-        estado += f" · egreso estimado: semestre {plan.semestre_egreso}"
-
+    estado = ficha_kardex(kardex, plan)
     texto_plan = plan_a_texto(plan, kardex)
     consulta = pregunta.strip() or f"materias pendientes y seriación de {plan.nombre_especialidad}"
     recuperados = recuperar(consulta, plan.carrera, plan.reticula)
@@ -155,29 +154,41 @@ def generar_guia(archivo, pregunta, creditos_max, max_semestres):
 
 #region Interfaz
 with gr.Blocks(title="Asesor de retícula") as demo:
-    gr.Markdown("# Asesor de retícula")
-    gr.Markdown("Sube tu kardex (**Seguimiento del alumno** en PDF) para calcular una ruta que te permita "
-                "terminar tu especialidad en los semestres que te quedan.")
-    with gr.Row():
-        archivo = gr.File(label="Kardex (PDF)", file_types=[".pdf"], type="filepath")
-        with gr.Column():
-            pregunta = gr.Textbox(label="Pregunta (opcional)", lines=2,
-                                  placeholder="¿Puedo hacer la residencia junto con el servicio social?")
-            creditos_max = gr.Slider(20, 36, value=CREDITOS_MAX_SEM, step=1, label="Máximo de créditos por semestre")
-            max_semestres = gr.Slider(9, 14, value=MAX_SEMESTRES, step=1, label="Semestre límite")
-    boton = gr.Button("Generar guía", variant="primary")
-    estado = gr.Markdown()
-    with gr.Tab("Guía"):
-        salida_guia = gr.Textbox(label="Guía generada por el modelo", lines=16)
-    with gr.Tab("Plan por semestre"):
-        salida_plan = gr.Markdown()
-    with gr.Tab("Kardex leído"):
-        salida_kardex = gr.Dataframe(interactive=False)
-    with gr.Tab("Fragmentos recuperados"):
-        salida_frag = gr.Textbox(label="Contexto RAG", lines=18)
+    gr.HTML(ENCABEZADO, padding=False)
+    gr.HTML(titulo("Planea tu egreso", "Sube tu kardex («Seguimiento del alumno» en PDF) para calcular una ruta "
+                   "que te permita terminar tu especialidad en los semestres que te quedan."), padding=False)
+    with gr.Column(elem_classes="seccion"):
+        leyenda("Tu información")
+        with gr.Row():
+            archivo = gr.File(label="Kardex (PDF)", file_types=[".pdf"], type="filepath")
+            with gr.Column():
+                pregunta = gr.Textbox(label="Pregunta (opcional)", lines=2,
+                                      placeholder="¿Puedo hacer la residencia junto con el servicio social?")
+                creditos_max = gr.Slider(20, 36, value=CREDITOS_MAX_SEM, step=1,
+                                         label="Máximo de créditos por semestre")
+                max_semestres = gr.Slider(9, 14, value=MAX_SEMESTRES, step=1, label="Semestre límite")
+        boton = gr.Button("Generar guía", variant="primary", size="lg", elem_classes="accion")
+    estado = gr.HTML(padding=False)
+    with gr.Column(elem_classes="seccion"):
+        leyenda("Resultados")
+        with gr.Tab("Guía"):
+            salida_guia = gr.Textbox(label="Guía generada por el modelo", lines=16)
+        with gr.Tab("Plan por semestre"):
+            salida_plan = gr.Markdown(elem_classes="plan")
+        with gr.Tab("Kardex leído"):
+            salida_kardex = gr.Dataframe(interactive=False)
+        with gr.Tab("Fragmentos recuperados"):
+            salida_frag = gr.Textbox(label="Contexto RAG", lines=18)
 
-    boton.click(fn=generar_guia, inputs=[archivo, pregunta, creditos_max, max_semestres],
-                outputs=[estado, salida_guia, salida_plan, salida_kardex, salida_frag])
+    # El botón se bloquea mientras se genera para no encolar la misma consulta dos veces
+    boton.click(
+        fn=lambda: gr.Button(value="Generando guía…", interactive=False), outputs=boton,
+    ).then(
+        fn=generar_guia, inputs=[archivo, pregunta, creditos_max, max_semestres],
+        outputs=[estado, salida_guia, salida_plan, salida_kardex, salida_frag],
+    ).then(
+        fn=lambda: gr.Button(value="Generar guía", interactive=True), outputs=boton,
+    )
 #endregion
 
-demo.launch()
+demo.launch(theme=crear_tema(), head=HEAD)
