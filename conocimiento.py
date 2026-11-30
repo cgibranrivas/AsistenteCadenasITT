@@ -3,6 +3,10 @@ Recolecta la información oficial del IT Tepic y la guarda en datos/conocimiento
 
 Se ejecuta a mano (python conocimiento.py) cuando se quiera actualizar la información.
 La aplicación solo lee el archivo: así arranca rápido y funciona sin internet.
+
+El asistente solo atiende a estudiantes de Ingeniería en Sistemas Computacionales, así que
+se guarda únicamente lo que les sirve (ver en_alcance). Para aplicar ese alcance al archivo
+actual sin volver a descargar nada: python conocimiento.py --depurar
 """
 from __future__ import annotations
 
@@ -24,39 +28,23 @@ ARCHIVOS = "https://st03.tepic.tecnm.mx"
 TAM_FRAGMENTO = 900
 TRASLAPE = 120
 
-# (perfil, título, ruta)
+# (perfil, título, ruta). Solo lo que le sirve a un estudiante inscrito en ISC.
 PAGINAS = [
-    ("aspirante", "Información para aspirantes", "/aspirantes"),
-    ("aspirante", "Convocatoria de licenciatura", "/aspirantes/licenciatura"),
-    ("aspirante", "Maestría en Ciencias en Alimentos", "/aspirantes/maestria"),
-    ("aspirante", "Maestría en Vivienda y Entorno Habitable", "/aspirantes/maestria-mveh"),
-    ("aspirante", "Doctorado en Ciencias en Alimentos", "/aspirantes/doctorado"),
-    ("aspirante", "Oferta educativa", "/ofertaeducativa"),
     ("estudiante", "Información para estudiantes", "/estudiantes"),
     ("estudiante", "Becas del Gobierno Federal", "/estudiantes/becas/gobierno-federal"),
     ("estudiante", "Seguro escolar", "/estudiantes/seguroEscolar"),
     ("estudiante", "Vinculación: servicio social y residencias", "/vinculacion"),
     ("estudiante", "TOEFL ITP", "/vinculacion/toefl"),
-    ("egresado", "Información para egresados", "/egresados"),
-    ("egresado", "Bolsa de trabajo", "/vinculacion/bolsaTrabajo"),
     ("general", "Directorio", "/tecnologico/directorio"),
+    # Objetivo, perfil de egreso y especialidades de la carrera (escolarizada)
+    ("estudiante", "Carrera: Ingeniería en Sistemas Computacionales",
+     "/ofertaeducativa/licenciatura/ingenieria-en-sistemas-computacionales"),
 ]
-CARRERAS = {
-    "Ingeniería en Sistemas Computacionales": "ingenieria-en-sistemas-computacionales",
-    "Ingeniería Civil": "ingenieria-civil",
-    "Ingeniería Bioquímica": "ingenieria-bioquimica",
-    "Ingeniería Eléctrica": "ingenieria-electrica",
-    "Arquitectura": "arquitectura",
-    "Ingeniería en Gestión Empresarial": "ingenieria-en-gestion-empresarial",
-    "Ingeniería Industrial": "ingenieria-industrial",
-    "Ingeniería Química": "ingenieria-quimica",
-    "Licenciatura en Administración": "licenciatura-en-administracion",
-    "Ingeniería en Gestión Empresarial (no escolarizada)": "ingenieria-en-gestion-empresarial/ne",
-    "Ingeniería en Sistemas Computacionales (TecNM Virtual)":
-        "ingenieria-en-sistemas-computacionales-tecnm-virtual/ne",
-    "Ingeniería Industrial (TecNM Virtual)": "ingenieria-industrial-tecnm-virtual/ne",
-}
-PAGINAS += [("aspirante", f"Carrera: {n}", f"/ofertaeducativa/licenciatura/{r}") for n, r in CARRERAS.items()]
+CARRERA_TITULO = "Carrera: Ingeniería en Sistemas Computacionales"
+# Capítulos del manual dirigidos al personal (educación a distancia, academias, investigación
+# educativa, comité académico): no responden dudas de un estudiante.
+CAPITULOS_EXCLUIDOS = re.compile(r"Capítulo (16|18|20|21)\.")
+TITULOS_EXCLUIDOS = {"Información para egresados", "Bolsa de trabajo"}
 
 # Fin de vigencia que publica cada aviso del sitio. El agente la compara con la fecha actual
 # para advertir que una convocatoria ya concluyó (el modelo se equivoca comparando fechas).
@@ -66,19 +54,16 @@ VIGENCIAS = {
     "(aviso 325)": "2026-08-28", "(aviso 327)": "2027-01-18",
 }
 PDFS = [
-    ("aspirante", "Convocatoria de nuevo ingreso a licenciatura 2026 (aviso 313)",
-     "/avisos_pdf/2026/02/313/2026_I.T._TEPIC_CONVOCAT._NUEVO_INGRESO.pdf"),
-    ("aspirante", "Convocatoria Maestría en Vivienda (MVEH) 2026 (aviso 312)",
-     "/avisos_pdf/2026/01/312/Convocatoria_MVEH.pdf"),
     ("estudiante", "Convocatoria de reinscripción agosto-diciembre 2026 (aviso 325)",
      "/avisos_pdf/2026/07/325/Convocatoria-Reinscripción-AGOSTO-2026.pdf"),
     ("estudiante", "Convocatoria de cursos de verano 2026 (aviso 320)",
      "/avisos_pdf/2026/05/320/Convocatoria_Verano_2026.pdf"),
     ("estudiante", "Convocatoria de cursos de inglés agosto-diciembre 2026 (aviso 322)",
      "/avisos_pdf/2026/07/322/Convocatoria_cursos_Inglés_20263.pdf"),
-    ("egresado", "Convocatoria examen TOEFL-ITP agosto-diciembre 2026 (aviso 324)",
+    # El inglés es requisito de titulación: estos avisos también son para estudiantes
+    ("estudiante", "Convocatoria examen TOEFL-ITP agosto-diciembre 2026 (aviso 324)",
      "/avisos_pdf/2026/07/324/Convocatoria_examen_Inglés__TOEFLITP_20263.pdf"),
-    ("egresado", "Programa de Rescate de inglés agosto-diciembre 2026 (aviso 323)",
+    ("estudiante", "Programa de Rescate de inglés agosto-diciembre 2026 (aviso 323)",
      "/avisos_pdf/2026/07/323/Convocatoria_examen_Inglés__Programa_de_Rescate_20263_.pdf"),
 ]
 MANUAL = "/TPC/normativos/2016/Manual-de-Lineamientos-TecNM.pdf"
@@ -206,14 +191,42 @@ def recolectar() -> list[dict]:
         for aviso, fin in VIGENCIAS.items():
             if aviso in d["titulo"]:
                 d["vigencia"] = fin
-    return docs
+    return depurar(docs)
+
+
+def en_alcance(doc: dict) -> dict | None:
+    """El fragmento ajustado al alcance (solo estudiantes de ISC), o None si no le sirve a nadie aquí."""
+    titulo = doc["titulo"]
+    if titulo == CARRERA_TITULO:
+        return {**doc, "perfil": "estudiante"}
+    if (titulo.startswith("Carrera:") or doc["perfil"] == "aspirante" or titulo in TITULOS_EXCLUIDOS
+            or CAPITULOS_EXCLUIDOS.search(titulo)):
+        return None
+    if doc["perfil"] == "egresado":
+        return {**doc, "perfil": "estudiante"}
+    return doc
+
+
+def depurar(docs: list[dict]) -> list[dict]:
+    return [d for d in map(en_alcance, docs) if d]
+
+
+def guardar(documentos: list[dict], actualizado: str) -> None:
+    SALIDA.parent.mkdir(exist_ok=True)
+    SALIDA.write_text(json.dumps({"actualizado": actualizado, "documentos": documentos},
+                                 ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{len(documentos)} fragmentos guardados en {SALIDA}")
 
 
 if __name__ == "__main__":
+    if "--depurar" in sys.argv:
+        # Aplica el alcance al archivo actual sin descargar nada; conserva su fecha de actualización
+        datos = json.loads(SALIDA.read_text(encoding="utf-8"))
+        antes = len(datos["documentos"])
+        guardar(depurar(datos["documentos"]), datos["actualizado"])
+        print(f"Se descartaron {antes - len(depurar(datos['documentos']))} fragmentos fuera del alcance.")
+        sys.exit()
     documentos = recolectar()
     if len(documentos) < 100:
         sys.exit("Se recuperó muy poca información; se conserva el archivo anterior.")
-    SALIDA.parent.mkdir(exist_ok=True)
-    SALIDA.write_text(json.dumps({"actualizado": date.today().isoformat(), "documentos": documentos},
-                                 ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"{len(documentos)} fragmentos guardados en {SALIDA}")
+    guardar(documentos, date.today().isoformat())

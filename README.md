@@ -1,6 +1,8 @@
-# Asistente institucional ITT
+# Asistente de Ingeniería en Sistemas Computacionales · ITT
 
-Chatbot local para el Instituto Tecnológico de Tepic. Responde dudas de aspirantes, estudiantes y egresados con información oficial, y calcula una ruta de egreso a partir del kardex. Con el kardex subido, el chat responde también con los datos del alumno: «¿puedo tomar cálculo vectorial?», «¿cuántos créditos llevo?», «¿reprobé alguna materia?».
+Chatbot local para **estudiantes inscritos en Ingeniería en Sistemas Computacionales (ISC)** del Instituto Tecnológico de Tepic, modalidad escolarizada (retículas 3 y 4). Responde dudas de reinscripción, retícula, servicio social, residencia y titulación con información oficial, y calcula una ruta de egreso a partir del kardex. Con el kardex subido, el chat responde también con los datos del alumno: «¿puedo tomar cálculo vectorial?», «¿cuántos créditos llevo?», «¿reprobé alguna materia?».
+
+Fuera del alcance, con una respuesta fija y sin consultar al modelo: aspirantes y admisión, otras carreras, posgrados y la modalidad TecNM Virtual. Un kardex de otra carrera se rechaza al subirlo.
 
 Usa Python, Gradio y un modelo que corre en LM Studio.
 
@@ -37,11 +39,11 @@ Para usar otro modelo o dirección, define las variables `LM_MODELO` y `LM_URL`.
 | Archivo | Función |
 | --- | --- |
 | `finale.py` | Interfaz web |
-| `agente.py` | System prompt, límites de tema y conexión con LM Studio |
-| `perfiles.py` | Perfiles y escenarios |
+| `agente.py` | System prompt, límites de tema y conexión con LM Studio (cliente `openai`) |
+| `perfiles.py` | Perfil del estudiante de ISC y sus escenarios |
 | `buscador.py` | Recuperación de información (BM25) |
-| `conocimiento.py` | Actualiza `datos/conocimiento.json` desde el sitio oficial |
-| `kardex.py`, `planificador.py`, `guia.py` | Lectura del kardex, cálculo de la ruta y textos |
+| `conocimiento.py` | Actualiza `datos/conocimiento.json` desde el sitio oficial; `--depurar` aplica el alcance de ISC sin descargar |
+| `kardex.py`, `planificador.py`, `guia.py` | Lectura del kardex, cálculo de la ruta y textos. El CSV trae todas las carreras; `cargar_reticulas` deja solo ISC (`L05`) |
 | `estilo.py`, `estilo.css` | Diseño |
 | `pruebas/escenarios.py` | Pruebas de estrés del chat; generan `docs/RESULTADOS.md` (requiere LM Studio) |
 | `pruebas/materias.py` | Pruebas del dictamen de materias y del uso del kardex en el chat (no requiere LM Studio) |

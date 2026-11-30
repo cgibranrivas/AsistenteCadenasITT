@@ -23,9 +23,17 @@ PCT_RESIDENCIA = 0.80        # % de créditos requerido para residencia
 RESIDENCIA_DESPUES_DE_SERVICIO = True
 MIN_COINCIDENCIA_RETICULA = 0.80
 
+# ---- Alcance: el asistente solo atiende Ingeniería en Sistemas Computacionales (escolarizada) ----
+CARRERA_ISC = "L05"
+PREFIJO_PLAN_ISC = "ISIC-"
+NOMBRE_CARRERA = "Ingeniería en Sistemas Computacionales"
 
-def cargar_reticulas(ruta_csv) -> pd.DataFrame:
+
+def cargar_reticulas(ruta_csv, carrera: str | None = CARRERA_ISC) -> pd.DataFrame:
+    """Lee el CSV de retículas. Por defecto solo ISC; carrera=None carga todas (lo usan las pruebas)."""
     df = pd.read_csv(ruta_csv, dtype=str).fillna("")
+    if carrera:
+        df = df[df.carrera == carrera].reset_index(drop=True)
     df["creditos_materia"] = df["creditos_materia"].astype(int)
     df["semestre_reticula"] = df["semestre_reticula"].astype(int)
     return df
@@ -74,12 +82,16 @@ def _puntajes_reticula(ret: pd.DataFrame, kardex: Kardex) -> pd.Series:
 
 def identificar_reticula(ret: pd.DataFrame, kardex: Kardex) -> tuple[str, str]:
     """Elige la (carrera, retícula) cuyas claves coinciden más con las del kardex."""
+    fuera_de_alcance = (f"Este asistente solo atiende {NOMBRE_CARRERA}; tu kardex es del plan "
+                        f"{kardex.plan_estudios}. Consulta tu ruta en Servicios Escolares o con tu coordinación.")
+    if not kardex.plan_estudios.upper().startswith(PREFIJO_PLAN_ISC):
+        raise ValueError(fuera_de_alcance)
     puntajes = _puntajes_reticula(ret, kardex)
     mejor = puntajes.idxmax()
     if puntajes[mejor] < MIN_COINCIDENCIA_RETICULA:
         raise ValueError(
-            f"Las materias del kardex no corresponden a ninguna retícula registrada "
-            f"(mejor coincidencia: {mejor[0]} ret. {mejor[1]} con {puntajes[mejor]:.0%}).")
+            f"Las materias del kardex no coinciden con ninguna retícula de {NOMBRE_CARRERA} "
+            f"registrada (mejor coincidencia: retícula {mejor[1]} con {puntajes[mejor]:.0%}).")
     return mejor
 
 

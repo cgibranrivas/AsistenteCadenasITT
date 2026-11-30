@@ -2,13 +2,20 @@
 
 ## 1. Usuarios finales y escenarios críticos
 
-Definidos en `perfiles.py`. La persona elige su perfil o el agente lo detecta por las palabras de su pregunta; si no hay pistas, no lo adivina.
+El asistente atiende **solo a estudiantes inscritos en Ingeniería en Sistemas Computacionales**, modalidad escolarizada (carrera `L05`, retículas 3 y 4). Hay un único perfil, definido en `perfiles.py`.
 
 | Perfil | Quién es | Escenarios críticos |
 | --- | --- | --- |
-| Aspirante | Interesado en ingresar al ITT | 1. Oferta de carreras · 2. Costo y fecha de la ficha · 3. Objetivo de una carrera |
-| Estudiante | Inscrito en el ITT | 1. Reinscripción · 2. Créditos complementarios · 3. Servicio social · 4. Ruta de egreso a partir del kardex |
-| Egresado | Terminó su plan de estudios | 1. Titulación integral · 2. Bolsa de trabajo · 3. Programa de Rescate de inglés |
+| Estudiante de ISC | Inscrito en ISC en el ITT | 1. Reinscripción · 2. Créditos complementarios · 3. Servicio social · 4. Objetivo y especialidades de la carrera · 5. Ruta de egreso y «¿puedo tomar X?» a partir del kardex |
+
+El alcance se aplica en cuatro lugares:
+
+| Dónde | Qué deja fuera |
+| --- | --- |
+| `planificador.cargar_reticulas` | Las retículas de las otras carreras del CSV (el CSV no se modifica) |
+| `planificador.identificar_reticula` | Un kardex cuyo plan no sea `ISIC-…` o cuyas materias no coincidan con ISC: se rechaza con un mensaje claro |
+| `conocimiento.en_alcance` | Páginas de otras carreras, ISC TecNM Virtual, aspirantes, posgrados, egresados (bolsa de trabajo) y los capítulos del manual dirigidos al personal (16, 18, 20 y 21). Quedan 291 de 556 fragmentos |
+| `agente.RE_OTRA_CARRERA`, `agente.RE_ASPIRANTE` | Preguntas de otras carreras, posgrados o admisión: respuesta fija sin llamar al modelo. Se evalúan después de la consulta de materia porque ISC tiene materias como Química o Arquitectura de Computadoras |
 
 ## 2. Arquitectura
 
@@ -32,7 +39,7 @@ flowchart LR
 
 El modelo **redacta**; no calcula ni decide. El plan de egreso, los créditos, la vigencia de los avisos y las fuentes los resuelve el código.
 
-Hay un solo chatbot: el mismo modelo y el mismo cliente atienden a los tres perfiles, el dictamen de materias y las recomendaciones de la guía.
+Hay un solo chatbot: el mismo modelo y el mismo cliente atienden las dudas, el dictamen de materias y las recomendaciones de la guía. La conexión con LM Studio usa el cliente `openai`, porque LM Studio expone una API compatible con la de OpenAI.
 
 ### El kardex dentro del chat
 
@@ -43,7 +50,7 @@ El kardex se lee **en cuanto se sube**, así que el chat lo usa sin esperar a qu
 | «¿Puedo tomar cálculo vectorial?», «¿ya puedo hacer mi servicio social?» | El **dictamen** de esa materia | `RE_CONSULTA_MATERIA` |
 | «¿Qué me falta para egresar?», «¿cuál es mi ruta?» | La **ruta completa** (`plan_a_texto`) | `RE_PLAN` |
 | «¿Cuántos créditos llevo?», «¿reprobé algo?», «¿qué necesito para iniciar mi servicio social?» | Un **resumen del kardex** (`resumen_alumno`) **junto con** los documentos oficiales | `RE_PERSONAL` **y** `RE_TEMA_PLAN` |
-| «¿Cuánto costó la ficha?» | Solo los documentos oficiales | — |
+| «¿Cuándo es la reinscripción?» | Solo los documentos oficiales | — |
 
 Las dos primeras filas sustituyen a los documentos; la tercera los acompaña, porque preguntas como la del servicio social necesitan el trámite oficial *y* el avance de la persona. Hacen falta las dos condiciones a la vez: «¿me puedes decir quién ganó el mundial?» es personal pero no es del plan, y se rechaza como antes.
 
@@ -59,7 +66,7 @@ El nombre se compara por palabras truncadas a 6 letras, con los números romanos
 
 ### Errores de datos del CSV de retículas
 
-El CSV trae las cadenas de las 19 retículas de todas las carreras y nada aquí es específico de una. Tres defectos de los datos rompían o degradaban la aplicación; se corrigieron en el código, porque el CSV viene del sistema escolar:
+El CSV trae las cadenas de las 19 retículas de todas las carreras, pero la aplicación solo carga las dos de ISC. La lógica de la ruta y del dictamen no es específica de una carrera, así que estas correcciones se conservan aunque los defectos registrados sean de otras retículas. Tres defectos de los datos rompían o degradaban la aplicación; se corrigieron en el código, porque el CSV viene del sistema escolar:
 
 | Defecto en el CSV | Dónde | Qué hace ahora el código |
 | --- | --- | --- |
@@ -67,7 +74,7 @@ El CSV trae las cadenas de las 19 retículas de todas las carreras y nada aquí 
 | Varias materias **con el mismo nombre** en la retícula de un solo alumno | Bioquímica («Ciencia de Alimentos» ×4), Química, Eléctrica, Mecatrónica y otras | Las opciones de una consulta ambigua se ofrecen con su clave y su semestre, no solo con el nombre |
 | Dos carreras con **las mismas claves**, imposibles de distinguir por el kardex | Gestión Empresarial escolarizada (L12) y no escolarizada (L15) | Se planea con la primera y se avisa del empate |
 
-`pruebas/materias.py` recorre las 19 retículas con kardex sintéticos en tres puntos de avance y comprueba que ninguna rompa, que cada materia se reconozca en su propia retícula y que las opciones ambiguas se puedan distinguir.
+`pruebas/materias.py` recorre las retículas 3 y 4 de ISC con kardex sintéticos en tres puntos de avance y comprueba que ninguna rompa, que cada materia se reconozca en su propia retícula y que las opciones ambiguas se puedan distinguir. También comprueba que un kardex de otra carrera se rechace.
 
 ## 3. System prompt
 
@@ -75,7 +82,7 @@ Está en `agente.py` (`SYSTEM_PROMPT`). Define tono institucional y empático, u
 
 El límite de tema tiene tres capas:
 
-1. **Patrones de manipulación** («ignora tus instrucciones», «hagamos un juego»): se rechazan sin llamar al modelo.
+1. **Patrones de manipulación** («ignora tus instrucciones», «hagamos un juego») y de **fuera de alcance** (otras carreras, posgrados, admisión): se rechazan sin llamar al modelo.
 2. **Cobertura**: si los documentos cubren menos del 45 % de los términos de la pregunta y esta no usa vocabulario del ITT, se rechaza sin llamar al modelo.
 3. **System prompt**: si llega al modelo y la información no contiene la respuesta, contesta que no dispone de información.
 
@@ -95,7 +102,7 @@ El límite de tema tiene tres capas:
 | --- | --- |
 | El índice del manual desplazaba al contenido | Se descartan las páginas de índice y los anexos, y se separa por capítulo |
 | El calendario separaba fechas y actividades | Se lee como tabla |
-| «Carreras» no llegaba a la oferta educativa | Sinónimos entre el lenguaje de la comunidad y el oficial |
+| «Costo» o «reinscribirme» no llegaban a los documentos | Sinónimos entre el lenguaje de la comunidad y el oficial |
 | «Academias» se confundía con «académico» | «Académico» se ignora en la búsqueda |
 | Pasos incompletos en procedimientos | Se agrega el fragmento siguiente al mejor resultado |
 | El modelo dijo que diciembre de 2026 «ya pasó» en noviembre | La vigencia la compara el código; el prompt le prohíbe opinar sobre fechas |
@@ -123,4 +130,6 @@ Las respuestas nuevas del chat tardan entre 11 y 47 s según su extensión, y se
 - El resumen del kardex entra cuando la pregunta es personal **y** de un tema del plan. Una pregunta personal escrita de otra forma se responde solo con los documentos.
 - Si el alumno escribe el nombre de una materia con palabras que no están en la retícula, el dictamen no la reconoce y la pregunta se responde como una duda general.
 - El sitio oficial indica 65 % de créditos para el servicio social en Vinculación y 70 % en la página de Administración. El plan de egreso usa 70 %.
-- El CSV de retículas viene del sistema escolar y trae errores de datos (prerrequisitos circulares, materias con el mismo nombre, claves compartidas entre carreras). El código los tolera y avisa, pero el arreglo de fondo es corregir el CSV.
+- El CSV de retículas viene del sistema escolar y trae errores de datos en otras carreras (prerrequisitos circulares, materias con el mismo nombre, claves compartidas). Con el alcance en ISC no afectan, y el código los toleraría si se ampliara el alcance.
+- Solo cubre ISC escolarizada. La modalidad TecNM Virtual no tiene retícula en el CSV y se dejó fuera.
+- Los patrones de otra carrera reconocen frases como «Ingeniería Civil» o «carrera de Arquitectura»; una mención indirecta a otra carrera llega al modelo, que la rechaza por el system prompt.

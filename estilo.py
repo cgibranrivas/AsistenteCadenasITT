@@ -129,7 +129,7 @@ _ICONO = (
 
 ENCABEZADO = f"""
 <div class="encabezado">
-    <span class="marca">{_ICONO} Asistente institucional ITT</span>
+    <span class="marca">{_ICONO} Asistente de Ingeniería en Sistemas Computacionales · ITT</span>
     <label for="tema">Tema
         <select id="tema">
             <option value="sistema">Sistema</option>

@@ -1,4 +1,7 @@
-"""Asistente institucional del Instituto Tecnológico de Tepic. Punto de entrada: interfaz web con Gradio."""
+"""Asistente para estudiantes de Ingeniería en Sistemas Computacionales del Instituto Tecnológico de Tepic.
+
+Punto de entrada: interfaz web con Gradio.
+"""
 import os
 import time
 from pathlib import Path
@@ -13,7 +16,7 @@ from buscador import cargar
 from estilo import ENCABEZADO, HEAD, crear_tema, ficha_error, ficha_kardex, leyenda, titulo
 from guia import guia_markdown, plan_markdown, resumen_para_modelo
 from kardex import KardexInvalido, leer_kardex
-from perfiles import AUTOMATICO, OPCIONES, PERFILES
+from perfiles import PERFIL, PERFILES
 from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, Alumno, cargar_reticulas, planificar
 
 BASE = Path(__file__).parent
@@ -24,19 +27,15 @@ reticulas = cargar_reticulas(CSV_RETICULAS)
 agente = Agente(cargar(BASE / "datos" / "conocimiento.json", reticulas), reticulas)
 print(f"Información lista en {time.perf_counter() - inicio:.1f} s")
 
-BIENVENIDA = ("¡Hola! Soy el asistente del **Instituto Tecnológico de Tepic**. Puedo orientarte si eres aspirante, "
-              "estudiante o egresado. Si subes tu kardex, también te digo si ya puedes tomar una materia. "
+BIENVENIDA = ("¡Hola! Soy el asistente para estudiantes de **Ingeniería en Sistemas Computacionales** del "
+              "Instituto Tecnológico de Tepic. Puedo orientarte sobre reinscripción, tu retícula, servicio social, "
+              "residencia o titulación. Si subes tu kardex, también te digo si ya puedes tomar una materia. "
               "¿Qué necesitas saber?")
 VACIA = "*Sube tu kardex y pulsa «Generar guía» para ver tu ruta de egreso.*"
+EJEMPLOS = list(PERFILES[PERFIL].escenarios)
 
 
 #region Chat
-def preguntas_de(perfil):
-    if perfil in PERFILES:
-        return list(PERFILES[perfil].escenarios)
-    return [p.escenarios[0] for p in PERFILES.values()][:3]
-
-
 def texto_de(contenido) -> str:
     """Gradio puede devolver el contenido como texto o como lista de bloques."""
     if isinstance(contenido, str):
@@ -44,29 +43,25 @@ def texto_de(contenido) -> str:
     return " ".join(b.get("text", "") for b in contenido if isinstance(b, dict))
 
 
-def conversar(pregunta, historial, perfil, alumno):
+def conversar(pregunta, historial, alumno):
     pregunta = (pregunta or "").strip()[:600]
     if not pregunta:
-        yield historial, "", gr.skip()
+        yield historial, ""
         return
     # La bienvenida no aporta a la memoria del modelo
     previos = [{"role": m["role"], "content": texto_de(m["content"])} for m in historial]
     previos = [m for m in previos if m["content"] != BIENVENIDA]
-    elegido = None if perfil == AUTOMATICO else perfil
-    ctx = agente.preparar(pregunta, elegido, previos, alumno)
-    aviso = ""
-    if not elegido and ctx.perfil:
-        aviso = f"Perfil detectado: **{PERFILES[ctx.perfil].nombre}**"
+    ctx = agente.preparar(pregunta, PERFIL, previos, alumno)
     historial = historial + [{"role": "user", "content": pregunta},
                              {"role": "assistant", "content": "Consultando la información del ITT…"}]
-    yield historial, "", aviso
+    yield historial, ""
     try:
         for parcial in agente.responder(pregunta, ctx, previos):
             historial[-1]["content"] = parcial
-            yield historial, "", gr.skip()
+            yield historial, ""
     except OpenAIError as e:
         historial[-1]["content"] = mensaje_error(e)
-        yield historial, "", gr.skip()
+        yield historial, ""
 #endregion
 
 
@@ -120,20 +115,18 @@ def generar_guia(archivo, creditos_max, max_semestres):
 
 
 #region Interfaz
-with gr.Blocks(title="Asistente institucional ITT") as demo:
+with gr.Blocks(title="Asistente ISC · ITT") as demo:
     alumno = gr.State(None)
     gr.HTML(ENCABEZADO, padding=False)
-    gr.HTML(titulo("¿En qué te ayudamos?", "Resuelve tus dudas sobre el Instituto Tecnológico de Tepic o sube tu "
-                   "kardex para planear tu egreso."), padding=False)
+    gr.HTML(titulo("¿En qué te ayudamos?", "Resuelve tus dudas como estudiante de Ingeniería en Sistemas "
+                   "Computacionales o sube tu kardex para planear tu egreso."), padding=False)
 
     with gr.Column(elem_classes="seccion"):
         leyenda("Pregunta al asistente")
-        perfil = gr.Radio(OPCIONES, value=AUTOMATICO, label="¿Quién consulta?")
         chat = gr.Chatbot([{"role": "assistant", "content": BIENVENIDA}], show_label=False, height=420,
                           elem_classes="chat", buttons=[])
-        aviso_perfil = gr.Markdown(elem_classes="aviso-perfil")
         with gr.Row():
-            botones = [gr.Button(q, size="sm", elem_classes="ejemplo") for q in preguntas_de(AUTOMATICO)]
+            botones = [gr.Button(q, size="sm", elem_classes="ejemplo") for q in EJEMPLOS]
         with gr.Row():
             pregunta = gr.Textbox(show_label=False, label="Tu pregunta", placeholder="Escribe tu pregunta…",
                                   scale=8, container=False, max_length=600,
@@ -158,9 +151,6 @@ with gr.Blocks(title="Asistente institucional ITT") as demo:
 
     archivo.change(leer_alumno, [archivo, creditos_max, max_semestres], [alumno, estado], queue=False)
 
-    perfil.change(lambda p: [gr.Button(q) for q in preguntas_de(p)] + [""], perfil, [*botones, aviso_perfil],
-                  queue=False)
-
     # Mientras responde se bloquea la entrada: el modelo local atiende una consulta a la vez
     controles = [enviar, pregunta, *botones]
 
@@ -170,14 +160,14 @@ with gr.Blocks(title="Asistente institucional ITT") as demo:
     def liberar():
         return [gr.update(interactive=True)] * len(controles)
 
-    salidas = [chat, pregunta, aviso_perfil]
+    salidas = [chat, pregunta]
     gr.on([enviar.click, pregunta.submit], bloquear, outputs=controles, queue=False).then(
-        conversar, [pregunta, chat, perfil, alumno], salidas, concurrency_id="modelo", concurrency_limit=1,
+        conversar, [pregunta, chat, alumno], salidas, concurrency_id="modelo", concurrency_limit=1,
         show_progress="hidden",
     ).then(liberar, outputs=controles, queue=False)
     for b in botones:
         b.click(bloquear, outputs=controles, queue=False).then(
-            conversar, [b, chat, perfil, alumno], salidas, concurrency_id="modelo", show_progress="hidden",
+            conversar, [b, chat, alumno], salidas, concurrency_id="modelo", show_progress="hidden",
         ).then(liberar, outputs=controles, queue=False)
 
     boton.click(
