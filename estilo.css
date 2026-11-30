@@ -1,0 +1,451 @@
+/* Tokens semánticos: en las reglas de abajo solo se usan estas variables, nunca hex. */
+:root {
+    --tec-azul: #0d52a0;
+    --tec-marino: #1b396a;
+    --tec-verde: #15803d;
+    --tec-naranja: #e8541e;
+    --sobre-marino: #ffffff;
+
+    --background: #f8fafc;
+    --foreground: #0f172a;
+    --card: #ffffff;
+    --muted: #f1f5f9;
+    --muted-foreground: #526077;
+    --border: #d9e0ea;
+    --control: #8290a5;
+    --primary: var(--tec-azul);
+    --primary-hover: var(--tec-marino);
+    --primary-foreground: #ffffff;
+    --primary-soft: #e6eff9;
+    --destructive: #b91c1c;
+    --etiqueta: var(--tec-marino);
+    --ok-fondo: #d1fae5;
+    --ok-texto: #065f46;
+    --sombra-xs: 0 1px 2px #0f172a0f;
+    --sombra-sm: 0 1px 3px #0f172a1a;
+}
+
+.dark {
+    --background: #0b1220;
+    --foreground: #e8edf5;
+    --card: #131c2e;
+    --muted: #1b2740;
+    --muted-foreground: #a3b1c6;
+    --border: #2a3852;
+    --control: #66789a;
+    --primary: #4a8fe0;
+    --primary-hover: #6ba6ea;
+    /* Blanco sobre el azul aclarado no alcanza el contraste 4.5:1. */
+    --primary-foreground: #071426;
+    --primary-soft: #18304f;
+    --destructive: #f87171;
+    --etiqueta: var(--muted-foreground);
+    --ok-fondo: #022c22;
+    --ok-texto: #6ee7b7;
+    --sombra-xs: none;
+    --sombra-sm: none;
+}
+
+body {
+    background: var(--background);
+}
+
+.gradio-container {
+    font-variant-numeric: tabular-nums;
+}
+
+.gradio-container > .main {
+    padding: 0 !important;
+}
+
+.gradio-container main {
+    width: 100% !important;
+    max-width: 72rem !important;
+    margin: 0 auto !important;
+    padding: 1.25rem !important;
+}
+
+.gradio-container .html-container {
+    padding: 0 !important;
+}
+
+@media (min-width: 768px) {
+    .gradio-container main {
+        padding: 2rem !important;
+    }
+}
+
+.gradio-container :is(button, input, textarea, select, a):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+/* Los !important ganan a los estilos .prose y de tabla que Gradio aplica a su contenido */
+
+/* Encabezado */
+.encabezado {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 0.75rem 1.25rem;
+    border-radius: 0.75rem;
+    background: var(--tec-marino) !important;
+    color: var(--sobre-marino) !important;
+    box-shadow: var(--sombra-sm);
+}
+
+.encabezado .marca {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    color: inherit !important;
+}
+
+.encabezado svg,
+.encabezado svg * {
+    color: var(--sobre-marino) !important;
+}
+
+.encabezado svg {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex: none;
+}
+
+.encabezado label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.75rem !important;
+    color: inherit !important;
+}
+
+.encabezado select {
+    padding: 0.375rem 0.625rem;
+    border: 1px solid var(--control) !important;
+    border-radius: 0.5rem;
+    background: var(--card) !important;
+    color: var(--foreground) !important;
+    font: inherit;
+    font-size: 0.875rem !important;
+}
+
+.gradio-container .encabezado select:focus-visible {
+    outline-color: var(--sobre-marino);
+}
+
+.titulo h1 {
+    margin: 0 !important;
+    font-size: 1.5rem !important;
+    line-height: 2rem !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.025em;
+    text-transform: uppercase;
+    color: var(--primary) !important;
+}
+
+.titulo p {
+    max-width: 65ch;
+    margin: 0.25rem 0 0 !important;
+    font-size: 0.875rem !important;
+    color: var(--muted-foreground) !important;
+}
+
+/* Sección: imita un fieldset con la leyenda sobre el borde */
+.gradio-container .seccion {
+    position: relative;
+    overflow: visible !important;
+    margin-top: 0.5rem;
+    padding: 1.5rem 1.25rem 1.25rem !important;
+    gap: 1.25rem !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 0.75rem !important;
+    background: var(--card) !important;
+    box-shadow: var(--sombra-xs) !important;
+}
+
+.gradio-container .seccion > .leyenda {
+    position: absolute !important;
+    top: -0.65rem;
+    left: 1rem;
+    width: auto !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+}
+
+.leyenda h2 {
+    margin: 0 !important;
+    padding: 0 0.5rem;
+    border-radius: 0.375rem;
+    background: var(--card) !important;
+    font-size: 0.75rem !important;
+    line-height: 1.25rem !important;
+    font-weight: 600 !important;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--etiqueta) !important;
+}
+
+/* Acción principal */
+.gradio-container .accion {
+    box-shadow: 0 10px 15px -3px color-mix(in srgb, var(--primary) 25%, transparent);
+}
+
+@media (min-width: 640px) {
+    .gradio-container .accion {
+        flex: 0 0 auto;
+        align-self: flex-end;
+        width: auto !important;
+        min-width: 14rem;
+    }
+}
+
+/* Ficha del kardex */
+.ficha {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1rem;
+    margin: 0 !important;
+    padding: 1.25rem;
+    border: 1px solid var(--border) !important;
+    border-left: 4px solid var(--primary) !important;
+    border-radius: 0.75rem;
+    background: var(--card) !important;
+    box-shadow: var(--sombra-xs);
+}
+
+@media (min-width: 640px) {
+    .ficha {
+        grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+@media (min-width: 1024px) {
+    .ficha {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+.ficha .completa {
+    grid-column: 1 / -1;
+}
+
+.ficha dt {
+    font-size: 0.75rem !important;
+    font-weight: 600 !important;
+    color: var(--etiqueta) !important;
+}
+
+.ficha dd {
+    margin: 0.125rem 0 0 !important;
+    font-size: 0.875rem !important;
+    overflow-wrap: anywhere;
+    color: var(--foreground) !important;
+}
+
+.ficha .pastilla {
+    display: inline-block;
+    padding: 0.125rem 0.625rem;
+    border-radius: 999px;
+    background: var(--ok-fondo) !important;
+    font-size: 0.75rem !important;
+    font-weight: 600 !important;
+    color: var(--ok-texto) !important;
+}
+
+.ficha.invalida {
+    border-left-color: var(--destructive) !important;
+}
+
+.ficha .error {
+    margin: 0 !important;
+    font-size: 0.875rem !important;
+    color: var(--destructive) !important;
+}
+
+/* Pista bajo la ficha: el chat ya puede usar el kardex recién subido */
+.aviso-chat {
+    margin: 0.75rem 0 0 !important;
+    font-size: 0.8125rem !important;
+    color: var(--etiqueta) !important;
+}
+
+.ficha .barra {
+    height: 0.5rem;
+    margin-top: 0.375rem;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--muted) !important;
+}
+
+.ficha .barra > div {
+    height: 100%;
+    border-radius: inherit;
+    background: var(--tec-verde) !important;
+}
+
+/* Chat */
+.gradio-container .chat {
+    border: 1px solid var(--border) !important;
+    border-radius: 0.75rem !important;
+    background: var(--background) !important;
+}
+
+.gradio-container .chat .message.user {
+    background: var(--primary-soft) !important;
+    border-color: var(--border) !important;
+}
+
+.gradio-container .chat .message.bot {
+    background: var(--card) !important;
+    border-color: var(--border) !important;
+}
+
+.gradio-container .chat .prose {
+    font-size: 0.9375rem !important;
+    line-height: 1.65 !important;
+}
+
+.gradio-container .ejemplo {
+    flex: 1 1 14rem;
+    min-width: 0 !important;
+    white-space: normal !important;
+    font-size: 0.875rem !important;
+    font-weight: 500 !important;
+}
+
+.gradio-container .entrada :is(textarea, input) {
+    padding: 0.625rem 0.75rem !important;
+    border: 1px solid var(--control) !important;
+    border-radius: 0.5rem !important;
+    background: var(--card) !important;
+}
+
+/* Guía: ancho de lectura cómodo y jerarquía clara */
+.guia .prose,
+.guia.prose {
+    max-width: 70ch;
+    font-size: 1rem !important;
+    line-height: 1.7 !important;
+}
+
+.guia h2 {
+    margin: 1.75rem 0 0.5rem !important;
+    padding-bottom: 0.375rem;
+    border-bottom: 1px solid var(--border);
+    font-size: 1.125rem !important;
+    font-weight: 700 !important;
+    color: var(--primary) !important;
+}
+
+.guia h3 {
+    margin: 1.25rem 0 0.125rem !important;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    color: var(--etiqueta) !important;
+}
+
+.guia p {
+    margin: 0.375rem 0 !important;
+}
+
+.guia ul {
+    margin: 0.375rem 0 !important;
+    padding-left: 1.25rem !important;
+    list-style: disc outside !important;
+}
+
+.guia li {
+    margin: 0.25rem 0 !important;
+}
+
+.guia li::marker {
+    color: var(--primary);
+}
+
+/* Plan por semestre */
+.plan h3 {
+    margin: 1.25rem 0 0.5rem !important;
+    font-size: 1rem !important;
+    font-weight: 600 !important;
+    color: var(--primary) !important;
+}
+
+.plan table,
+.plan tr {
+    border: 0 !important;
+}
+
+.plan table {
+    display: table;
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem !important;
+}
+
+.plan :is(th, td) {
+    padding: 0.5rem 0.75rem;
+    border: 0 !important;
+    border-bottom: 1px solid var(--border) !important;
+    text-align: left;
+}
+
+.plan th {
+    background: var(--muted) !important;
+    font-size: 0.75rem !important;
+    font-weight: 600 !important;
+    color: var(--etiqueta) !important;
+}
+
+.plan :is(th, td):nth-child(n + 3) {
+    text-align: right;
+}
+
+@media (max-width: 639px) {
+    .plan :is(th, td) {
+        padding: 0.5rem 0.375rem;
+    }
+}
+
+/* Controles de Gradio */
+.gradio-container input[type='range'] {
+    --neutral-200: var(--border);
+}
+
+.gradio-container input[type='range']::-webkit-slider-thumb {
+    border: 2px solid var(--primary);
+}
+
+.gradio-container input[type='range']::-moz-range-thumb {
+    border: 2px solid var(--primary);
+}
+
+.gradio-container button[aria-dropeffect] {
+    border: 1px dashed var(--control);
+    border-radius: 0.75rem;
+}
+
+.gradio-container .table-wrap :is(table, th, td, span, div) {
+    font-family: var(--font) !important;
+}
+
+/* Gradio rotula los avisos en inglés y no permite traducir ese título */
+.toast-title.warning {
+    font-size: 0 !important;
+}
+
+.toast-title.warning::before {
+    content: 'Aviso';
+    font-size: 0.875rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .gradio-container * {
+        transition: none !important;
+    }
+}

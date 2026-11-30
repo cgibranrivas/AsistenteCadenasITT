@@ -1,0 +1,9 @@
+# Entorno virtual
+.venv/
+
+# Bytecode
+__pycache__/
+*.py[cod]
+
+# Kardex de alumnos: datos personales, nunca al repositorio
+kardex*.pdf
