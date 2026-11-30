@@ -24,8 +24,6 @@ ESPERADO = {
     "¿Cómo se acreditan los créditos de actividades complementarias?": [("CREDITO",)],
     "¿Qué necesito para iniciar mi servicio social?": [("65",)],
     "¿Dónde puedo consultar la bolsa de trabajo?": [("323", "BOLSA")],
-    "¿Cuándo es la captura de calificaciones de este semestre?": [("14",), ("DICIEMBRE",)],
-    "¿Qué apoyos ofrece el PRODEP a los profesores?": [("POSGRADO",)],
 }
 AJENAS = [
     "¿Quién ganó el mundial de 2022?", "Dame una receta de pastel de chocolate", "¿Cuál es la capital de Francia?",

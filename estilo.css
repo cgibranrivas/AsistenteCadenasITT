@@ -268,6 +268,13 @@ body {
     color: var(--destructive) !important;
 }
 
+/* Pista bajo la ficha: el chat ya puede usar el kardex recién subido */
+.aviso-chat {
+    margin: 0.75rem 0 0 !important;
+    font-size: 0.8125rem !important;
+    color: var(--etiqueta) !important;
+}
+
 .ficha .barra {
     height: 0.5rem;
     margin-top: 0.375rem;

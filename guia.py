@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from kardex import Kardex, normalizar
-from planificador import PCT_RESIDENCIA, PCT_SERVICIO_SOCIAL, Plan
+from planificador import PCT_RESIDENCIA, PCT_SERVICIO_SOCIAL, Dictamen, Plan
 
 _SIGLAS = {"nosql": "NoSQL", "sql": "SQL", "web": "Web", "ti": "TI", "cnc": "CNC", "plc": "PLC", "cad": "CAD"}
 _MENORES = {"de", "del", "la", "las", "el", "los", "y", "e", "en", "a", "para", "por", "con", "al"}
@@ -56,6 +56,79 @@ def resumen_para_modelo(plan: Plan, kardex: Kardex) -> str:
         lineas.append(f"Egreso estimado: semestre {plan.semestre_egreso}.")
     if plan.sin_ubicar:
         lineas.append("Sin ubicar: " + _lista([legible(m["nombre"]) for m in plan.sin_ubicar]) + ".")
+    return "\n".join(lineas)
+
+
+def resumen_alumno(plan: Plan, kardex: Kardex) -> str:
+    """Datos del kardex en pocas líneas, para acompañar cualquier pregunta personal.
+
+    Es la versión corta de plan_a_texto: cabe en el prompt sin desplazar a los documentos
+    oficiales, que siguen siendo la fuente de los trámites. A propósito no repite los
+    porcentajes de servicio social ni de residencia: esos los dicen los documentos.
+    """
+    avance = 100 * plan.creditos_aprobados / plan.creditos_totales if plan.creditos_totales else 0
+    lineas = [f"Carrera: {plan.carrera_nombre}, retícula {plan.reticula}, plan {kardex.plan_estudios}.",
+              f"Especialidad: {plan.nombre_especialidad or 'no identificada'}.",
+              f"Semestre actual: {kardex.semestre}.",
+              f"Créditos acreditados: {plan.creditos_aprobados} de {plan.creditos_totales} "
+              f"({avance:.0f} %); le faltan {plan.creditos_restantes}."]
+    reprobadas = sorted({m.clave for m in kardex.materias if not m.aprobada} - kardex.claves_aprobadas)
+    if reprobadas:
+        por_clave = {m.clave: legible(m.nombre) for m in kardex.materias}
+        lineas.append("Materias reprobadas sin acreditar: " + _lista([por_clave[c] for c in reprobadas]) + ".")
+    if plan.semestres:
+        s = plan.semestres[0]
+        lineas.append(f"Lo que le toca en el semestre {s['semestre']} según su ruta ({s['creditos']} créditos): "
+                      + _lista([legible(m["nombre"]) for m in s["materias"]]) + ".")
+    if len(plan.cadena_critica) > 1:
+        # cadena_critica trae claves; el alumno las conoce por nombre
+        nombres = {m["clave"]: legible(m["nombre"]) for s in plan.semestres for m in s["materias"]}
+        nombres |= {m["clave"]: legible(m["nombre"]) for m in plan.sin_ubicar}
+        lineas.append("Materias prioritarias por seriación: "
+                      + ", luego ".join(nombres.get(c, c) for c in plan.cadena_critica[:3]) + ".")
+    if plan.semestre_egreso:
+        lineas.append(f"Egreso estimado: al terminar el semestre {plan.semestre_egreso}.")
+    elif plan.sin_ubicar:
+        lineas.append(f"Con los límites elegidos no alcanza a ubicar {len(plan.sin_ubicar)} materias.")
+    else:
+        lineas.append("Ya no le quedan materias pendientes en la retícula.")
+    return "\n".join(lineas)
+
+
+def dictamen_a_texto(d: Dictamen) -> str:
+    """El dictamen de «¿puedo tomar X?» en texto plano: es lo único que el modelo puede usar.
+
+    Va en tercera persona porque el modelo le habla de «tú» a la persona y conviene que no copie
+    estas frases tal cual. Las conclusiones van sin etiqueta: con un «DICTAMEN:» delante, el modelo
+    repetía la palabra en la respuesta.
+    """
+    nombre = legible(d.nombre)
+    lineas = [f"CONSULTA: si la persona puede inscribir «{nombre}» el próximo semestre.",
+              f"Materia: {nombre} ({d.clave}), {d.creditos} créditos, "
+              f"semestre {d.semestre_reticula} de la retícula."]
+    if d.estado == "otra_especialidad":
+        lineas.append(f"Esa materia es de la especialidad «{d.especialidad_materia}», que no es la "
+                      "del alumno, así que no le cuenta para su plan ni la puede inscribir.")
+        return "\n".join(lineas)
+    if d.estado == "aprobada":
+        cal = f" con {d.calificacion}" if d.calificacion is not None else ""
+        lineas.append(f"Ya la tiene acreditada{cal}; no necesita volver a inscribirla.")
+        if d.equivalente:
+            lineas.append(f"Se le reconoció por equivalencia con la clave {d.equivalente}; "
+                          "conviene que lo confirme en Servicios Escolares.")
+        return "\n".join(lineas)
+    if d.calificacion is not None:
+        lineas.append(f"Ya la cursó y la reprobó con {d.calificacion}, así que le toca repetirla.")
+    if d.estado == "disponible":
+        lineas.append("SÍ puede inscribirla: cumple todos los prerrequisitos de la retícula.")
+    else:
+        lineas.append("NO puede inscribirla todavía.")
+        if d.faltantes:
+            lineas.append("Le faltan estos prerrequisitos: " + _lista([legible(n) for _, n in d.faltantes]) + ".")
+        if d.nota_requisito:
+            lineas.append(d.nota_requisito)
+    if d.semestre_plan:
+        lineas.append(f"La ruta calculada con su kardex la ubica en el semestre {d.semestre_plan}.")
     return "\n".join(lineas)
 
 

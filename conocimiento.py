@@ -39,8 +39,6 @@ PAGINAS = [
     ("estudiante", "TOEFL ITP", "/vinculacion/toefl"),
     ("egresado", "Información para egresados", "/egresados"),
     ("egresado", "Bolsa de trabajo", "/vinculacion/bolsaTrabajo"),
-    ("docente", "Información para personal", "/personal"),
-    ("docente", "PRODEP", "/personal/prodep"),
     ("general", "Directorio", "/tecnologico/directorio"),
 ]
 CARRERAS = {

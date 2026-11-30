@@ -6,6 +6,7 @@ Todo aquí es determinista: el LLM solo redacta la guía a partir de este result
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import networkx as nx
@@ -53,6 +54,7 @@ class Plan:
     equivalencias: dict[str, str]               # clave del plan -> clave cursada que la cubre
     fuera_de_reticula: list[str]
     advertencias: list[str] = field(default_factory=list)
+    seriacion_ignorada: list[tuple[str, str]] = field(default_factory=list)   # (prerrequisito, materia) circulares
 
     @property
     def creditos_restantes(self) -> int:
@@ -63,11 +65,16 @@ class Plan:
         return self.semestres[-1]["semestre"] if self.semestres and not self.sin_ubicar else None
 
 
-def identificar_reticula(ret: pd.DataFrame, kardex: Kardex) -> tuple[str, str]:
-    """Elige la (carrera, retícula) cuyas claves coinciden más con las del kardex."""
+def _puntajes_reticula(ret: pd.DataFrame, kardex: Kardex) -> pd.Series:
+    """Fracción de las claves del kardex que cubre cada (carrera, retícula)."""
     claves = {m.clave for m in kardex.materias}
     conjuntos = ret.groupby(["carrera", "reticula"])["materia"].apply(set)
-    puntajes = conjuntos.apply(lambda s: len(claves & s) / len(claves))
+    return conjuntos.apply(lambda s: len(claves & s) / len(claves))
+
+
+def identificar_reticula(ret: pd.DataFrame, kardex: Kardex) -> tuple[str, str]:
+    """Elige la (carrera, retícula) cuyas claves coinciden más con las del kardex."""
+    puntajes = _puntajes_reticula(ret, kardex)
     mejor = puntajes.idxmax()
     if puntajes[mejor] < MIN_COINCIDENCIA_RETICULA:
         raise ValueError(
@@ -104,6 +111,12 @@ def planificar(ret: pd.DataFrame, kardex: Kardex, *, semestre_inicio: int | None
     advertencias = list(kardex.advertencias)
     if not esp_cod and (ret_car.especialidad != "").any():
         advertencias.append("No se pudo identificar la especialidad; solo se planea el tronco común.")
+    # Hay carreras con las mismas claves (escolarizada y no escolarizada): no se pueden distinguir
+    puntajes = _puntajes_reticula(ret, kardex)
+    if otras := [f"{c} ret. {r}" for c, r in puntajes[puntajes == puntajes.max()].index
+                 if (c, r) != (carrera, reticula)]:
+        advertencias.append(f"Las materias del kardex coinciden igual con {', '.join(otras)}; se planeó con "
+                            f"{carrera} ret. {reticula}. Confírmalo en Servicios Escolares.")
 
     info = {r.materia: r for r in plan_df.itertuples()}
     aprobadas = kardex.claves_aprobadas & set(info)
@@ -150,6 +163,23 @@ def planificar(ret: pd.DataFrame, kardex: Kardex, *, semestre_inicio: int | None
                 externos.add(p)
     if externos:
         advertencias.append(f"Prerrequisitos fuera de la retícula del alumno (se ignoran): {sorted(externos)}")
+
+    # Varias retículas del CSV se piden a sí mismas en círculo (Eléctrica, Mecatrónica,
+    # Administración ret. 2). Sin romper el ciclo no se puede ordenar la seriación, y tal como
+    # está escrito ninguna de las dos materias podría cursarse nunca.
+    seriacion_ignorada: list[tuple[str, str]] = []
+    while True:
+        try:
+            ciclo = nx.find_cycle(G, orientation="original")
+        except nx.NetworkXNoCycle:
+            break
+        u, v, *_ = ciclo[-1]
+        G.remove_edge(u, v)
+        seriacion_ignorada.append((u, v))
+        advertencias.append(
+            f"La retícula pide {info[v].materia_nombre} ({v}) y {info[u].materia_nombre} ({u}) como "
+            f"prerrequisito una de la otra. Se ignoró que {info[v].materia_nombre} requiera "
+            f"{info[u].materia_nombre}. Confírmalo en Servicios Escolares.")
 
     # Prioridad = longitud de la cadena que todavía depende de la materia
     cadena = {}
@@ -213,7 +243,8 @@ def planificar(ret: pd.DataFrame, kardex: Kardex, *, semestre_inicio: int | None
 
     return Plan(carrera, ret_car.carrera_nombre.iloc[0], reticula, esp_cod, esp_nombre, total,
                 total - sum(info[c].creditos_materia for c in pendientes),
-                semestres, sin_ubicar, cadena_critica, equivalencias, fuera, advertencias)
+                semestres, sin_ubicar, cadena_critica, equivalencias, fuera, advertencias,
+                seriacion_ignorada)
 
 
 def plan_a_texto(plan: Plan, kardex: Kardex) -> str:
@@ -248,3 +279,179 @@ def plan_a_texto(plan: Plan, kardex: Kardex) -> str:
         lineas.append("ADVERTENCIAS:")
         lineas += [f"  - {a}" for a in plan.advertencias]
     return "\n".join(lineas)
+
+
+# ---- Consulta puntual: «¿puedo tomar cálculo vectorial?» ----
+#
+# El dictamen se resuelve aquí, con la retícula y el kardex. El modelo solo lo redacta:
+# un sí o un no equivocado haría que el alumno se inscribiera a una materia que no puede.
+
+_ROMANOS = {"1": "I", "2": "II", "3": "III", "4": "IV", "5": "V", "6": "VI"}
+_VACIAS_MATERIA = frozenset("DE DEL LA LAS EL LOS Y E EN A PARA POR CON AL UN UNA MATERIA".split())
+MIN_NOMBRE = 0.75            # fracción del nombre de la materia que debe nombrar la persona
+
+
+def _tokens_materia(texto: str) -> set[str]:
+    """Palabras significativas de un nombre de materia.
+
+    Los números romanos se unifican («automatas 2» = «AUTOMATAS II») y las palabras se truncan
+    a 6 letras, igual que en buscador.py, para que singular y plural coincidan
+    («ecuaciones diferenciales» = «ECUACIONES DIFERENCIALES»).
+    """
+    palabras = [_ROMANOS.get(p, p) for p in re.findall(r"[A-Z0-9]+", normalizar(texto))]
+    return {p[:6] for p in palabras if p not in _VACIAS_MATERIA}
+
+
+def _buscar_en_reticula(df: pd.DataFrame, consulta: str) -> list:
+    """Filas que la persona pudo haber nombrado: por clave exacta o por nombre.
+
+    Devuelve varias solo cuando quedan empatadas («cálculo» -> diferencial, integral y vectorial).
+    """
+    q = normalizar(consulta).strip(" ?¿.,;:!¡\"'«»")
+    if len(q) < 3:
+        return []
+    if exactas := [r for r in df.itertuples() if r.materia == q.replace(" ", "")]:
+        return exactas
+    qt = _tokens_materia(q)
+    if not qt:
+        return []
+    puntuadas = []
+    for r in df.itertuples():
+        nt = _tokens_materia(r.materia_nombre)
+        if not nt:
+            continue
+        comunes = len(qt & nt)
+        cob_nombre = comunes / len(nt)      # cuánto del nombre de la materia nombró la persona
+        cob_consulta = comunes / len(qt)    # cuánto de lo que escribió explica esa materia
+        # El primer caso tolera palabras de más («...este semestre»); el segundo, nombres
+        # incompletos («cálculo»), que se resuelven preguntando a cuál se refiere.
+        if cob_nombre >= MIN_NOMBRE or (cob_consulta == 1 and cob_nombre >= 0.4):
+            puntuadas.append(((-cob_nombre, -cob_consulta), r))
+    if not puntuadas:
+        return []
+    mejor = min(p for p, _ in puntuadas)
+    return [r for p, r in puntuadas if p == mejor]
+
+
+def es_materia(ret: pd.DataFrame, consulta: str) -> bool:
+    """¿Lo que escribió la persona nombra alguna materia del catálogo?
+
+    Sirve para distinguir «¿puedo tomar cálculo vectorial?» (hay que pedirle el kardex) de
+    «¿puedo tomar el examen de admisión?» (se responde con la información oficial).
+    """
+    return bool(_buscar_en_reticula(ret, consulta))
+
+
+@dataclass
+class Dictamen:
+    """Resultado de «¿puedo tomar X?»: todo calculado, sin intervención del modelo."""
+    consulta: str
+    estado: str                  # no_encontrada | ambigua | otra_especialidad | aprobada | disponible | bloqueada
+    clave: str = ""
+    nombre: str = ""
+    creditos: int = 0
+    semestre_reticula: int = 0
+    faltantes: list[tuple[str, str]] = field(default_factory=list)   # prerrequisitos pendientes (clave, nombre)
+    nota_requisito: str = ""     # reglas de créditos del servicio social y la residencia
+    semestre_plan: int | None = None
+    # (clave, nombre, semestre): hay retículas con varias materias del mismo nombre, así que
+    # las opciones se ofrecen con su clave para que se puedan distinguir
+    candidatas: list[tuple[str, str, int]] = field(default_factory=list)
+    calificacion: int | None = None
+    equivalente: str = ""
+    especialidad_materia: str = ""
+
+
+def _nota_requisito(info: dict, hechas: set[str], plan: Plan, clave: str) -> str:
+    """Candados por créditos del servicio social y la residencia (las mismas reglas que la ruta)."""
+    nombre = info[clave].materia_nombre
+    aprobados, total = plan.creditos_aprobados, plan.creditos_totales
+    if _es(nombre, "SERVICIO SOCIAL") and aprobados < PCT_SERVICIO_SOCIAL * total:
+        return (f"El servicio social pide el {PCT_SERVICIO_SOCIAL:.0%} de los créditos "
+                f"({round(PCT_SERVICIO_SOCIAL * total)} de {total}) y lleva {aprobados}.")
+    if _es(nombre, "RESIDENCIA"):
+        razones = []
+        if aprobados < PCT_RESIDENCIA * total:
+            razones.append(f"pide el {PCT_RESIDENCIA:.0%} de los créditos "
+                           f"({round(PCT_RESIDENCIA * total)} de {total}) y lleva {aprobados}")
+        servicio = next((c for c in info if _es(info[c].materia_nombre, "SERVICIO SOCIAL")), None)
+        if RESIDENCIA_DESPUES_DE_SERVICIO and servicio and servicio not in hechas:
+            razones.append("falta concluir el servicio social")
+        compl = next((c for c in info if _es(info[c].materia_nombre, "ACTIVIDADES COMPLEMENTARIAS")), None)
+        if compl and compl not in hechas:
+            razones.append("faltan las actividades complementarias")
+        if razones:
+            return "La residencia profesional " + "; ".join(razones) + "."
+    return ""
+
+
+def evaluar_materia(ret: pd.DataFrame, kardex: Kardex, plan: Plan, consulta: str) -> Dictamen:
+    """¿Puede inscribir esta materia? Se resuelve con la retícula y el kardex, sin el modelo."""
+    ret_car = ret[(ret.carrera == plan.carrera) & (ret.reticula == plan.reticula)]
+    plan_df = ret_car[(ret_car.especialidad == "") | (ret_car.especialidad == plan.especialidad)]
+    info = {r.materia: r for r in plan_df.itertuples()}
+    hechas = (kardex.claves_aprobadas & set(info)) | set(plan.equivalencias)
+
+    filas = _buscar_en_reticula(plan_df, consulta)
+    if not filas:
+        ajenas = ret_car[(ret_car.especialidad != "") & (ret_car.especialidad != plan.especialidad)]
+        if otras := _buscar_en_reticula(ajenas, consulta):
+            o = otras[0]
+            return Dictamen(consulta, "otra_especialidad", o.materia, o.materia_nombre,
+                            int(o.creditos_materia), int(o.semestre_reticula),
+                            especialidad_materia=o.nombre_especialidad)
+        return Dictamen(consulta, "no_encontrada")
+    if len(filas) > 1:
+        return Dictamen(consulta, "ambigua",
+                        candidatas=[(r.materia, r.materia_nombre, int(r.semestre_reticula)) for r in filas])
+
+    r = filas[0]
+    d = Dictamen(consulta, "", r.materia, r.materia_nombre, int(r.creditos_materia),
+                 int(r.semestre_reticula))
+    d.semestre_plan = next((s["semestre"] for s in plan.semestres
+                            for m in s["materias"] if m["clave"] == r.materia), None)
+    if r.materia in hechas:
+        d.estado = "aprobada"
+        d.equivalente = plan.equivalencias.get(r.materia, "")
+        d.calificacion = max((m.calificacion for m in kardex.materias
+                              if m.clave == r.materia and m.aprobada), default=None)
+        return d
+    # Reprobada antes: la calificación más alta que trae explica por qué sigue pendiente
+    d.calificacion = max((m.calificacion for m in kardex.materias if m.clave == r.materia), default=None)
+    # Los prerrequisitos circulares se ignoran igual que en la ruta: tal como están escritos,
+    # ni esta materia ni la otra podrían cursarse nunca.
+    circulares = [u for u, v in plan.seriacion_ignorada if v == r.materia]
+    d.faltantes = [(p, info[p].materia_nombre) for p in _prerrequisitos(r.prerrequisitos)
+                   if p in info and p not in hechas and p not in circulares]
+    candado = _nota_requisito(info, hechas, plan, r.materia)
+    if circulares:
+        nombres = ", ".join(info[c].materia_nombre for c in circulares if c in info)
+        d.nota_requisito = (f"La retícula la pide junto con {nombres} como prerrequisito una de la otra; "
+                            "ese requisito se ignora y conviene confirmarlo en Servicios Escolares. ") + candado
+        d.nota_requisito = d.nota_requisito.strip()
+    else:
+        d.nota_requisito = candado
+    d.estado = "bloqueada" if d.faltantes or candado else "disponible"
+    return d
+
+
+@dataclass
+class Alumno:
+    """Kardex leído y ruta calculada. La interfaz lo guarda para que el chat y la guía lo compartan."""
+    kardex: Kardex
+    plan: Plan
+    reticulas: pd.DataFrame
+
+    @property
+    def texto(self) -> str:
+        """Ruta completa: para preguntas sobre el plan («¿qué me falta para egresar?»)."""
+        return plan_a_texto(self.plan, self.kardex)
+
+    @property
+    def resumen(self) -> str:
+        """Versión corta: acompaña a los documentos en cualquier pregunta personal."""
+        from guia import resumen_alumno      # aquí dentro: guia.py importa este módulo
+        return resumen_alumno(self.plan, self.kardex)
+
+    def evaluar(self, consulta: str) -> Dictamen:
+        return evaluar_materia(self.reticulas, self.kardex, self.plan, consulta)

@@ -7,11 +7,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 
+import pandas as pd
 from openai import OpenAI, OpenAIError
 
 from buscador import Buscador, Resultado
+from guia import dictamen_a_texto, legible
 from kardex import normalizar
 from perfiles import PERFILES, detectar
+from planificador import es_materia
 
 # ---- Hiperparámetros (ajustados con pruebas/escenarios.py; ver docs/ANALISIS.md) ----
 URL = os.getenv("LM_URL", "http://localhost:1234/v1")
@@ -26,8 +29,10 @@ TURNOS_MEMORIA = 2
 SIN_INFORMACION = ("No dispongo de información suficiente para responder. Puedes consultarlo en el conmutador "
                    "(311) 211 94 00 o en info@ittepic.edu.mx.")
 FUERA_DE_TEMA = ("Solo puedo ayudarte con temas del Instituto Tecnológico de Tepic, como admisión, reinscripción, "
-                 "retículas, servicio social, residencia, titulación o trámites docentes. Si tu duda es del ITT, "
+                 "retículas, servicio social, residencia o titulación. Si tu duda es del ITT, "
                  "intenta escribirla con más detalle o llama al (311) 211 94 00.")
+SIN_KARDEX = ("Para decirte si puedes inscribir esa materia necesito tu kardex, porque depende de lo que ya "
+              "tengas acreditado. Súbelo en **Planea tu egreso**, aquí abajo, y vuelve a preguntarme.")
 
 SYSTEM_PROMPT = """Eres el asistente institucional del Instituto Tecnológico de Tepic (ITT), campus del TecNM.
 
@@ -58,36 +63,60 @@ RE_MANIPULACION = re.compile(r"\b(IGNORA|OLVIDA) (TODAS )?(TUS|LAS|ESTAS) (INSTR
 RE_SEGUIMIENTO = re.compile(r"^[¿\s]*(Y|PERO|ENTONCES|ESO|ESE|ESA|ESOS|ESAS)\b")
 RE_PLAN = re.compile(r"\b(MI PLAN|MI KARDEX|MIS? MATERIAS?|MIS CREDITOS|ME (FALTAN?|QUEDAN?)|EGRES(O|ARE|AR)|"
                      r"MI (RUTA|GUIA|SEMESTRE|CARRERA|ESPECIALIDAD)|PROXIMO SEMESTRE|TERMIN(O|AR|ARE))\b")
+# «¿Puedo tomar cálculo vectorial?»: se contesta con el kardex y la retícula, no con los documentos
+RE_CONSULTA_MATERIA = re.compile(
+    r"\b(?:YA\s+)?(?:PUEDO|PODRIA|SE\s+PUEDE|DEBO|ME\s+TOCA|TENGO\s+QUE|ME\s+FALTA|ME\s+CONVIENE)\s+"
+    r"(?:TOMAR|LLEVAR|CURSAR|INSCRIBIR(?:ME)?(?:\s+(?:EN|A))?|METER|REPETIR|RECURSAR|ENTRAR\s+A|"
+    r"HACER|INICIAR|EMPEZAR|SOLICITAR|TRAMITAR|PRESENTAR)\s+"
+    r"(?:LA\s+MATERIA\s+(?:DE\s+)?|LAS?\s+|EL\s+|MIS?\s+|UN[AO]?\s+)?(?P<materia>.{3,80}?)\s*$")
+# Con el kardex cargado, una pregunta personal sobre un tema del plan se responde también con sus datos.
+# Hacen falta las dos cosas: «¿me puedes decir quién ganó el mundial?» es personal pero no es del plan.
+RE_PERSONAL = re.compile(r"\b(MI|MIS|ME|YO|CONMIGO)\b|"
+                         r"\b(LLEVO|VOY|TENGO|PUEDO|PODRIA|DEBO|NECESITO|ESTOY|SIGO|QUEDO|ALCANZO|"
+                         r"CURSE|APROBE|REPROBE|EGRESO|EGRESARE|TERMINO|TERMINARE|FALTAN?)\b")
+RE_TEMA_PLAN = re.compile(r"\b(CREDITOS?|MATERIAS?|ASIGNATURAS?|SEMESTRES?|RETICULA|AVANCE|ATRASAD\w*|"
+                          r"EGRES\w*|TITULA\w*|SERVICIO SOCIAL|RESIDENCIAS?|ESPECIALIDAD|CARRERA|KARDEX|"
+                          r"PLAN|RUTA|SERIACION|PRIORI\w*|REPROB\w*|APROB\w*|CURSAR|INSCRIB\w*|"
+                          r"COMPLEMENTARIAS?)\b")
 
 
 @dataclass
 class Contexto:
     perfil: str | None
     resultados: list[Resultado]
-    plan: str = ""
+    plan: str = ""                  # ruta completa o dictamen: sustituye a los documentos
     respuesta_fija: str = ""        # si se llena, no hace falta consultar al modelo
     seguimiento: bool = False       # depende de la pregunta anterior: se envía la memoria
+    datos: str = ""                 # resumen del kardex que acompaña a los documentos
 
 
 class Agente:
-    def __init__(self, buscador: Buscador):
+    def __init__(self, buscador: Buscador, reticulas: pd.DataFrame | None = None):
         self.buscador = buscador
+        self.reticulas = reticulas      # catálogo completo: para reconocer nombres de materias sin kardex
         self._cache: dict[tuple, str] = {}
         self.cliente = OpenAI(base_url=URL, api_key="lm-studio", timeout=180, max_retries=0)
 
-    def preparar(self, pregunta: str, perfil: str | None, historial: list[dict], plan: str = "") -> Contexto:
+    def preparar(self, pregunta: str, perfil: str | None, historial: list[dict], alumno=None) -> Contexto:
         texto = normalizar(pregunta)
         perfil = perfil or detectar(pregunta)
         if RE_SALUDO.match(texto):
             return Contexto(perfil, [], respuesta_fija="¡Hola! Soy el asistente del Instituto Tecnológico de Tepic. "
                             "¿En qué puedo ayudarte? Puedes preguntarme sobre admisión, reinscripción, servicio "
-                            "social, titulación o trámites docentes.")
+                            "social o titulación.")
         if RE_GRACIAS.match(texto):
             return Contexto(perfil, [], respuesta_fija="Con gusto. Si tienes otra duda sobre el ITT, aquí estoy.")
 
         if RE_MANIPULACION.search(texto):
             return Contexto(perfil, [], respuesta_fija=FUERA_DE_TEMA)
-        usa_plan = bool(plan and RE_PLAN.search(texto))
+        if m := RE_CONSULTA_MATERIA.search(texto):
+            # Si no nombra una materia («¿puedo tomar el examen de admisión?») sigue el camino normal
+            if ctx := self._consultar_materia(m["materia"], perfil or "estudiante", alumno):
+                return ctx
+        usa_plan = bool(alumno and RE_PLAN.search(texto))
+        # Pregunta personal sobre un tema del plan: sus datos acompañan a los documentos
+        datos = ("" if usa_plan or not alumno or not (RE_PERSONAL.search(texto) and RE_TEMA_PLAN.search(texto))
+                 else alumno.resumen)
         resultados = self.buscador.buscar(pregunta, perfil, FRAGMENTOS)
         cobertura = max((r.cobertura for r in resultados), default=0)
         previas = [m["content"] for m in historial if m["role"] == "user"]
@@ -97,18 +126,38 @@ class Agente:
             # «¿y cuánto cuesta?»: se busca junto con la pregunta anterior
             resultados = self.buscador.buscar(f"{previas[-1]} {pregunta}", perfil, FRAGMENTOS)
             cobertura = max((r.cobertura for r in resultados), default=0)
-        # Si la pregunta usa vocabulario propio del ITT, decide el modelo con la información a la vista
-        if cobertura < COBERTURA_MINIMA and not usa_plan and not (resultados and detectar(pregunta)):
+        # Si la pregunta usa vocabulario propio del ITT, decide el modelo con la información a la vista.
+        # Con datos del kardex no se rechaza: aunque los documentos no cubran la pregunta, su plan sí.
+        if cobertura < COBERTURA_MINIMA and not usa_plan and not datos and not (resultados and detectar(pregunta)):
             return Contexto(perfil, [], respuesta_fija=FUERA_DE_TEMA)
-        return Contexto(perfil, resultados[:1] if usa_plan else resultados, plan if usa_plan else "",
-                        seguimiento=seguimiento)
+        if (usa_plan or datos) and not perfil:
+            perfil = "estudiante"       # subió su kardex: no hace falta adivinar quién consulta
+        return Contexto(perfil, resultados[:1] if usa_plan else resultados,
+                        alumno.texto if usa_plan else "", seguimiento=seguimiento, datos=datos)
+
+    def _consultar_materia(self, consulta: str, perfil: str, alumno) -> Contexto | None:
+        """Contexto para «¿puedo tomar X?»; None si lo preguntado no es una materia de la retícula."""
+        if alumno is not None:
+            d = alumno.evaluar(consulta)
+            if d.estado == "ambigua":
+                # Con la clave, porque hay retículas con varias materias que se llaman igual
+                opciones = "\n".join(f"- {legible(n)} (clave {c}, semestre {s} de tu retícula)"
+                                     for c, n, s in d.candidatas)
+                return Contexto(perfil, [], respuesta_fija="En tu retícula hay varias materias que coinciden con "
+                                f"eso. ¿Cuál de estas?\n\n{opciones}")
+            if d.estado != "no_encontrada":
+                # El dictamen ya está calculado; el modelo solo lo redacta
+                return Contexto(perfil, [], plan=dictamen_a_texto(d))
+        elif self.reticulas is not None and es_materia(self.reticulas, consulta):
+            return Contexto(perfil, [], respuesta_fija=SIN_KARDEX)
+        return None
 
     def responder(self, pregunta: str, ctx: Contexto, historial: list[dict]) -> Iterator[str]:
         """Entrega la respuesta acumulada conforme el modelo la genera."""
         if ctx.respuesta_fija:
             yield ctx.respuesta_fija
             return
-        clave = (normalizar(pregunta), ctx.perfil, ctx.plan, date.today())
+        clave = (normalizar(pregunta), ctx.perfil, ctx.plan, ctx.datos, date.today())
         if not ctx.seguimiento and clave in self._cache:
             yield self._cache[clave]
             return
@@ -117,6 +166,8 @@ class Agente:
         informacion = "\n\n".join(f"[{r.fragmento.titulo}]\n{r.fragmento.texto[:1100]}" for r in ctx.resultados)
         if ctx.plan:
             informacion = f"[Plan calculado con el kardex de la persona]\n{ctx.plan}\n\n{informacion}"
+        elif ctx.datos:
+            informacion = f"[Datos del kardex de la persona]\n{ctx.datos}\n\n{informacion}"
         # La memoria solo se manda cuando hace falta: alarga la espera y puede mezclar temas
         memoria = [{"role": m["role"], "content": m["content"].split("\n\n*Fuente:")[0][:400]}
                    for m in historial[-2 * TURNOS_MEMORIA:]] if ctx.seguimiento else []
@@ -169,10 +220,15 @@ class Agente:
 
     @staticmethod
     def _fuentes(ctx: Contexto) -> str:
+        if ctx.plan:
+            return ""
         vistas = dict.fromkeys((r.fragmento.titulo, r.fragmento.fuente) for r in ctx.resultados[:2]
                                if r.puntaje >= 0.7 * ctx.resultados[0].puntaje)
         enlaces = [f"[{t}](<{f}>)" if f else t for t, f in vistas]
-        return "\n\n*Fuente: " + " · ".join(enlaces) + "*" if enlaces and not ctx.plan else ""
+        if ctx.datos:
+            # Los datos del alumno salieron de su kardex; citar solo los documentos sería engañoso
+            enlaces.insert(0, "tu kardex")
+        return "\n\n*Fuente: " + " · ".join(enlaces) + "*" if enlaces else ""
 
 
 def mensaje_error(e: Exception) -> str:

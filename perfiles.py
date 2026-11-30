@@ -37,12 +37,6 @@ PERFILES = {p.clave: p for p in (
            ("¿Qué requisitos hay para la titulación integral?",
             "¿Dónde puedo consultar la bolsa de trabajo?",
             "¿En qué consiste el Programa de Rescate de inglés?")),
-    Perfil("docente", "Docente", "Profesorado y personal académico del ITT.",
-           r"\b(DOCENTES?|PROFESOR[AE]?S?|MAESTR[OA]S?|PRODEP|ACADEMIAS?|MIS (GRUPOS|ALUMNOS)|"
-           r"CAPTUR\w* (DE )?(LAS )?CALIFICACIONES|EVALUACION DOCENTE|PROYECTO INDIVIDUAL)\b",
-           ("¿Cuándo es la captura de calificaciones de este semestre?",
-            "¿Qué apoyos ofrece el PRODEP a los profesores?",
-            "¿Qué funciones tienen las academias?")),
 )}
 OPCIONES = [(AUTOMATICO, AUTOMATICO)] + [(p.nombre, p.clave) for p in PERFILES.values()]
 

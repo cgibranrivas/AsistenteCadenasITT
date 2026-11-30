@@ -14,18 +14,19 @@ from estilo import ENCABEZADO, HEAD, crear_tema, ficha_error, ficha_kardex, leye
 from guia import guia_markdown, plan_markdown, resumen_para_modelo
 from kardex import KardexInvalido, leer_kardex
 from perfiles import AUTOMATICO, OPCIONES, PERFILES
-from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, cargar_reticulas, plan_a_texto, planificar
+from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, Alumno, cargar_reticulas, planificar
 
 BASE = Path(__file__).parent
 CSV_RETICULAS = BASE / "_SELECT_c_carrera_c_reticula_c_nombre_reducido_AS_carrera_nombre_202611291417.csv"
 
 inicio = time.perf_counter()
 reticulas = cargar_reticulas(CSV_RETICULAS)
-agente = Agente(cargar(BASE / "datos" / "conocimiento.json", reticulas))
+agente = Agente(cargar(BASE / "datos" / "conocimiento.json", reticulas), reticulas)
 print(f"Información lista en {time.perf_counter() - inicio:.1f} s")
 
 BIENVENIDA = ("¡Hola! Soy el asistente del **Instituto Tecnológico de Tepic**. Puedo orientarte si eres aspirante, "
-              "estudiante, egresado o docente. ¿Qué necesitas saber?")
+              "estudiante o egresado. Si subes tu kardex, también te digo si ya puedes tomar una materia. "
+              "¿Qué necesitas saber?")
 VACIA = "*Sube tu kardex y pulsa «Generar guía» para ver tu ruta de egreso.*"
 
 
@@ -43,7 +44,7 @@ def texto_de(contenido) -> str:
     return " ".join(b.get("text", "") for b in contenido if isinstance(b, dict))
 
 
-def conversar(pregunta, historial, perfil, plan_texto):
+def conversar(pregunta, historial, perfil, alumno):
     pregunta = (pregunta or "").strip()[:600]
     if not pregunta:
         yield historial, "", gr.skip()
@@ -52,7 +53,7 @@ def conversar(pregunta, historial, perfil, plan_texto):
     previos = [{"role": m["role"], "content": texto_de(m["content"])} for m in historial]
     previos = [m for m in previos if m["content"] != BIENVENIDA]
     elegido = None if perfil == AUTOMATICO else perfil
-    ctx = agente.preparar(pregunta, elegido, previos, plan_texto)
+    ctx = agente.preparar(pregunta, elegido, previos, alumno)
     aviso = ""
     if not elegido and ctx.perfil:
         aviso = f"Perfil detectado: **{PERFILES[ctx.perfil].nombre}**"
@@ -70,28 +71,46 @@ def conversar(pregunta, historial, perfil, plan_texto):
 
 
 #region Guía
+AVISO_CHAT = ('<p class="aviso-chat">Ya puedes preguntarle al asistente cosas como '
+              "«¿puedo tomar cálculo vectorial?».</p>")
+
+
+def leer_alumno(archivo, creditos_max, max_semestres):
+    """Lee el kardex en cuanto se sube, para que el chat pueda responder sin esperar la guía."""
+    if not archivo:
+        return None, ""
+    try:
+        kardex = leer_kardex(archivo)
+        plan = planificar(reticulas, kardex, creditos_max=int(creditos_max), max_semestres=int(max_semestres))
+    except (KardexInvalido, ValueError) as e:
+        gr.Warning("El kardex no es válido. Revisa el archivo e inténtalo de nuevo.")
+        return None, ficha_error(f"Kardex no válido: {e}")
+    return Alumno(kardex, plan, reticulas), ficha_kardex(kardex, plan) + AVISO_CHAT
+
+
 def generar_guia(archivo, creditos_max, max_semestres):
     if not archivo:
         mensaje = "Sube el PDF de tu kardex («Seguimiento del alumno»)."
         gr.Warning(mensaje)
-        yield ficha_error(mensaje), VACIA, "", ""
+        yield ficha_error(mensaje), VACIA, "", None
         return
     try:
         kardex = leer_kardex(archivo)
         plan = planificar(reticulas, kardex, creditos_max=int(creditos_max), max_semestres=int(max_semestres))
     except (KardexInvalido, ValueError) as e:
         gr.Warning("El kardex no es válido. Revisa el archivo e inténtalo de nuevo.")
-        yield ficha_error(f"Kardex no válido: {e}"), VACIA, "", ""
+        yield ficha_error(f"Kardex no válido: {e}"), VACIA, "", None
         return
 
     # La guía se muestra de inmediato; el modelo solo agrega las recomendaciones del final
-    ficha, guia, tablas = ficha_kardex(kardex, plan), guia_markdown(plan, kardex), plan_markdown(plan)
-    texto_plan = plan_a_texto(plan, kardex)
+    ficha = ficha_kardex(kardex, plan) + AVISO_CHAT
+    guia, tablas = guia_markdown(plan, kardex), plan_markdown(plan)
+    alumno_nuevo = Alumno(kardex, plan, reticulas)
     if not plan.semestres:
-        yield ficha, guia, tablas, texto_plan
+        yield ficha, guia, tablas, alumno_nuevo
         return
     encabezado = "\n\n## Recomendaciones del asesor\n\n"
-    yield ficha, guia + encabezado + "*Escribiendo recomendaciones…*", tablas, texto_plan
+    yield ficha, guia + encabezado + "*Escribiendo recomendaciones…*", tablas, alumno_nuevo
     try:
         for parcial in agente.recomendar(resumen_para_modelo(plan, kardex)):
             yield gr.skip(), guia + encabezado + parcial, gr.skip(), gr.skip()
@@ -102,7 +121,7 @@ def generar_guia(archivo, creditos_max, max_semestres):
 
 #region Interfaz
 with gr.Blocks(title="Asistente institucional ITT") as demo:
-    plan_texto = gr.State("")
+    alumno = gr.State(None)
     gr.HTML(ENCABEZADO, padding=False)
     gr.HTML(titulo("¿En qué te ayudamos?", "Resuelve tus dudas sobre el Instituto Tecnológico de Tepic o sube tu "
                    "kardex para planear tu egreso."), padding=False)
@@ -137,6 +156,8 @@ with gr.Blocks(title="Asistente institucional ITT") as demo:
         with gr.Tab("Plan por semestre"):
             salida_plan = gr.Markdown(elem_classes="plan")
 
+    archivo.change(leer_alumno, [archivo, creditos_max, max_semestres], [alumno, estado], queue=False)
+
     perfil.change(lambda p: [gr.Button(q) for q in preguntas_de(p)] + [""], perfil, [*botones, aviso_perfil],
                   queue=False)
 
@@ -151,18 +172,18 @@ with gr.Blocks(title="Asistente institucional ITT") as demo:
 
     salidas = [chat, pregunta, aviso_perfil]
     gr.on([enviar.click, pregunta.submit], bloquear, outputs=controles, queue=False).then(
-        conversar, [pregunta, chat, perfil, plan_texto], salidas, concurrency_id="modelo", concurrency_limit=1,
+        conversar, [pregunta, chat, perfil, alumno], salidas, concurrency_id="modelo", concurrency_limit=1,
         show_progress="hidden",
     ).then(liberar, outputs=controles, queue=False)
     for b in botones:
         b.click(bloquear, outputs=controles, queue=False).then(
-            conversar, [b, chat, perfil, plan_texto], salidas, concurrency_id="modelo", show_progress="hidden",
+            conversar, [b, chat, perfil, alumno], salidas, concurrency_id="modelo", show_progress="hidden",
         ).then(liberar, outputs=controles, queue=False)
 
     boton.click(
         lambda: gr.Button(value="Generando guía…", interactive=False), outputs=boton, queue=False,
     ).then(
-        generar_guia, [archivo, creditos_max, max_semestres], [estado, salida_guia, salida_plan, plan_texto],
+        generar_guia, [archivo, creditos_max, max_semestres], [estado, salida_guia, salida_plan, alumno],
         concurrency_id="modelo", show_progress="hidden",
     ).then(
         lambda: gr.Button(value="Generar guía", interactive=True), outputs=boton, queue=False,

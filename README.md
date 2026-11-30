@@ -1,6 +1,6 @@
 # Asistente institucional ITT
 
-Chatbot local para el Instituto Tecnológico de Tepic. Responde dudas de aspirantes, estudiantes, egresados y docentes con información oficial, y calcula una ruta de egreso a partir del kardex.
+Chatbot local para el Instituto Tecnológico de Tepic. Responde dudas de aspirantes, estudiantes y egresados con información oficial, y calcula una ruta de egreso a partir del kardex. Con el kardex subido, el chat responde también con los datos del alumno: «¿puedo tomar cálculo vectorial?», «¿cuántos créditos llevo?», «¿reprobé alguna materia?».
 
 Usa Python, Gradio y un modelo que corre en LM Studio.
 
@@ -43,5 +43,6 @@ Para usar otro modelo o dirección, define las variables `LM_MODELO` y `LM_URL`.
 | `conocimiento.py` | Actualiza `datos/conocimiento.json` desde el sitio oficial |
 | `kardex.py`, `planificador.py`, `guia.py` | Lectura del kardex, cálculo de la ruta y textos |
 | `estilo.py`, `estilo.css` | Diseño |
-| `pruebas/escenarios.py` | Pruebas de estrés; generan `docs/RESULTADOS.md` |
+| `pruebas/escenarios.py` | Pruebas de estrés del chat; generan `docs/RESULTADOS.md` (requiere LM Studio) |
+| `pruebas/materias.py` | Pruebas del dictamen de materias y del uso del kardex en el chat (no requiere LM Studio) |
 | `docs/ANALISIS.md` | Perfiles, escenarios, arquitectura, prompt y ajustes |
