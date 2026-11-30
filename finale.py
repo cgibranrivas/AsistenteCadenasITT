@@ -1,111 +1,183 @@
-from langchain_community.document_loaders import WebBaseLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_chroma import Chroma
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import RunnablePassthrough
+from pathlib import Path
+
 import gradio as gr
-import os
-os.environ["USER_AGENT"] = "MiAplicacionMedica/1.0"
+import pandas as pd
+import pymupdf
+from langchain_chroma import Chroma
+from langchain_core.documents import Document
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_openai import ChatOpenAI
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-#region Urls
-urls = [
-    "https://",
-    "https://"
-]
+from kardex import KardexInvalido, leer_kardex
+from planificador import CREDITOS_MAX_SEM, MAX_SEMESTRES, cargar_reticulas, plan_a_texto, planificar
 
-docs = [WebBaseLoader(url).load() for url in urls]
-docs_list = [doc for group in docs for doc in group]
-print("Documentos cargados: ", len(docs_list))
+BASE = Path(__file__).parent
 
+#region Fuentes
+CSV_RETICULAS = BASE / "_SELECT_c_carrera_c_reticula_c_nombre_reducido_AS_carrera_nombre_202611291417.csv"
+
+# Documentos de apoyo opcionales (lineamientos, competencias, temarios...) asociados a una retícula
+PDFS_APOYO = {
+    BASE / "Competencias previas ISC+Desarrollo Full Stack.pdf": {"carrera": "L05", "reticula": "4"},
+}
+
+reticulas = cargar_reticulas(CSV_RETICULAS)
+print("Materias en retículas:", len(reticulas))
 #endregion
 
-#region División en fragmentos
-text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000,chunk_overlap=150)
-doc_splits = text_splitter.split_documents(docs_list)
-print("Fragmentos generados:", len(doc_splits))
+#region Documentos para RAG
+docs = [
+    Document(
+        page_content=(f"{r.carrera_nombre}, retícula {r.reticula}. Materia {r.materia} - {r.materia_nombre}. "
+                      f"Semestre {r.semestre_reticula} de la retícula, {r.creditos_materia} créditos. "
+                      f"Especialidad: {r.nombre_especialidad or 'tronco común'}. "
+                      f"Prerrequisitos: {r.prerrequisitos or 'ninguno'}."),
+        metadata={"carrera": r.carrera, "reticula": r.reticula, "especialidad": r.especialidad,
+                  "fuente": "reticula"},
+    )
+    for r in reticulas.itertuples()
+]
+
+splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+for ruta, meta in PDFS_APOYO.items():
+    if not ruta.exists():
+        print("No se encontró el documento de apoyo:", ruta.name)
+        continue
+    with pymupdf.open(ruta) as pdf:
+        texto = "\n".join(p.get_text() for p in pdf)
+    docs += splitter.split_documents([Document(page_content=texto, metadata={**meta, "fuente": ruta.name})])
+print("Documentos para RAG:", len(docs))
 #endregion
 
 #region Embeddings locales
 embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/paraphrase-multilingual-mpnet-base-v2")
-vectorstore = Chroma.from_documents(documents=doc_splits,collection_name="rag_gemma",embedding=embeddings)
-retriever = vectorstore.as_retriever(search_kwargs={"k":4})
-#end region
+vectorstore = Chroma.from_documents(documents=docs, collection_name="reticulas", embedding=embeddings)
 
-# 5. Gemma desde LM Studio
-#region gemma
+
+def recuperar(pregunta: str, carrera: str, reticula: str, k: int = 6) -> list[Document]:
+    """Busca solo dentro de la retícula del alumno."""
+    filtro = {"$and": [{"carrera": carrera}, {"reticula": reticula}]}
+    return vectorstore.similarity_search(pregunta, k=k, filter=filtro)
+#endregion
+
+#region Gemma desde LM Studio
 llm = ChatOpenAI(
     base_url="http://localhost:1234/v1",
     api_key="lm-studio",
     model="google/gemma-4-e4b",
-    temperature=0
+    temperature=0,
 )
-
-#region Prompt SIN RAG
-template_simple = """
-Eres un asistente médico especializado endocrinología, especificamente tiroides.
-Explicalo en texto plano y en maximo 150 palabras.
-Responde únicamente utilizando conocimiento que conozcas con certeza.
-Si no conoces la respuesta responde exactamente:
-"No dispongo de información suficiente para responder."
-Pregunta:
-{question}
-Respuesta:
-"""
-prompt_simple = ChatPromptTemplate.from_template(template_simple)
-chain_simple = ({"question": RunnablePassthrough()}
-        | prompt_simple
-        | llm
-        | StrOutputParser()
-)
-
-
 #endregion
-#region Prompt CON RAG
-template_rag = """
-Eres un asistente médico especializado endocrinología, especificamente tiroides.
-Explicalo en texto plano y en maximo 150 palabras.
-Utilizando únicamente el contexto proporcionado.
-Si la respuesta no está presente en el contexto responde exactamente:
-"No dispongo de información suficiente para responder."
-Contexto:
+
+#region Prompt
+template = """
+Eres un asesor académico del Tecnológico Nacional de México.
+Redacta una guía para que el alumno termine su carrera y su especialidad.
+Usa ÚNICAMENTE el PLAN CALCULADO y el CONTEXTO. Reglas:
+- No agregues, quites ni cambies de semestre ninguna materia del plan calculado.
+- Explica por qué cada semestre lleva esas materias (seriación, cadena crítica, requisitos de
+  servicio social y residencia) y cuántos créditos suma.
+- Menciona todas las advertencias.
+- Si el alumno hizo una pregunta, respóndela al final; si la respuesta no está en el plan ni en el
+  contexto responde exactamente: "No dispongo de información suficiente para responder."
+Texto plano, máximo 350 palabras.
+
+PLAN CALCULADO:
+{plan}
+
+CONTEXTO:
 {context}
-Pregunta:
-{question}
-Respuesta:
-"""
 
-prompt_rag = ChatPromptTemplate.from_template(template_rag)
-chain_rag = ({"context": retriever,"question": RunnablePassthrough()}
-        | prompt_rag
-        | llm
-        | StrOutputParser()
-)
+PREGUNTA DEL ALUMNO:
+{question}
+
+Guía:
+"""
+chain = ChatPromptTemplate.from_template(template) | llm | StrOutputParser()
 #endregion
-#region Función de comparación
-def comparar(pregunta):
-    respuesta_simple = chain_simple.invoke(pregunta)
-    respuesta_rag = chain_rag.invoke(pregunta)
-    docs = retriever.invoke(pregunta)
-    contexto = ""
-    for i, d in enumerate(docs):
-        contexto += f"\n\n========== Documento {i+1} ==========\n"
-        contexto += d.page_content[:1200]
-    return (respuesta_simple,respuesta_rag,contexto)
+
+#region Lógica
+def plan_a_markdown(plan) -> str:
+    if not plan.semestres and not plan.sin_ubicar:
+        return "No quedan materias pendientes en la retícula."
+    partes = []
+    for s in plan.semestres:
+        filas = "\n".join(f"| {m['clave']} | {m['nombre']} | {m['creditos']} | {m['semestre_reticula']} |"
+                          for m in s["materias"])
+        partes.append(f"### Semestre {s['semestre']} — {s['creditos']} créditos\n"
+                      f"| Clave | Materia | Créditos | Sem. retícula |\n|---|---|---|---|\n{filas}")
+    if plan.sin_ubicar:
+        partes.append("### Sin ubicar\n" + "\n".join(f"- {m['clave']} {m['nombre']}" for m in plan.sin_ubicar))
+    if plan.advertencias:
+        partes.append("### Advertencias\n" + "\n".join(f"- {a}" for a in plan.advertencias))
+    return "\n\n".join(partes)
+
+
+def generar_guia(archivo, pregunta, creditos_max, max_semestres):
+    vacio = ("", "", pd.DataFrame(), "")
+    if not archivo:
+        return ("**Sube el PDF de tu kardex (Seguimiento del alumno).**", *vacio)
+    try:
+        kardex = leer_kardex(archivo)
+        plan = planificar(reticulas, kardex, creditos_max=int(creditos_max), max_semestres=int(max_semestres))
+    except (KardexInvalido, ValueError) as e:
+        return (f"**Kardex no válido:** {e}", *vacio)
+
+    tabla = pd.DataFrame([{"Periodo": m.periodo, "Clave": m.clave, "Materia": m.nombre,
+                           "Créditos": m.creditos, "Calificación": m.calificacion,
+                           "Evaluación": m.evaluacion, "Aprobada": "Sí" if m.aprobada else "No"}
+                          for m in kardex.materias])
+
+    estado = (f"**Kardex válido.** No. control {kardex.no_control} · {plan.carrera_nombre} "
+              f"(retícula {plan.reticula}) · {plan.nombre_especialidad or 'sin especialidad'} · "
+              f"semestre {kardex.semestre} · {plan.creditos_aprobados}/{plan.creditos_totales} créditos")
+    if plan.semestre_egreso:
+        estado += f" · egreso estimado: semestre {plan.semestre_egreso}"
+
+    texto_plan = plan_a_texto(plan, kardex)
+    consulta = pregunta.strip() or f"materias pendientes y seriación de {plan.nombre_especialidad}"
+    recuperados = recuperar(consulta, plan.carrera, plan.reticula)
+    contexto = "\n\n".join(d.page_content for d in recuperados)
+    fragmentos = "".join(f"\n\n========== Documento {i + 1} ({d.metadata.get('fuente')}) ==========\n"
+                         f"{d.page_content[:1200]}" for i, d in enumerate(recuperados))
+
+    try:
+        guia = chain.invoke({"plan": texto_plan, "context": contexto,
+                             "question": pregunta.strip() or "(sin pregunta)"})
+    except Exception as e:  # LM Studio apagado o sin el modelo cargado
+        guia = f"No se pudo consultar el modelo en LM Studio ({e}).\n\nPlan calculado:\n\n{texto_plan}"
+
+    return estado, guia, plan_a_markdown(plan), tabla, fragmentos
 #endregion
+
 #region Interfaz
-with gr.Blocks() as demo:
-    gr.Markdown("# Comparación Liquid")
-    gr.Markdown("### Respuesta SIN aumento de datos vs CON aumento de datos")
-    pregunta = gr.Textbox(label="Pregunta",lines=2)
-    boton = gr.Button("Consultar")
-    salida1 = gr.Textbox(label="Liquid SIN RAG",lines=10)
-    salida2 = gr.Textbox(label="Liquid CON RAG",lines=10)
-    salida3 = gr.Textbox(label="Fragmentos recuperados",lines=18)
-    boton.click(fn=comparar,inputs=pregunta,outputs=[salida1,salida2,salida3]
-    )
+with gr.Blocks(title="Asesor de retícula") as demo:
+    gr.Markdown("# Asesor de retícula")
+    gr.Markdown("Sube tu kardex (**Seguimiento del alumno** en PDF) para calcular una ruta que te permita "
+                "terminar tu especialidad en los semestres que te quedan.")
+    with gr.Row():
+        archivo = gr.File(label="Kardex (PDF)", file_types=[".pdf"], type="filepath")
+        with gr.Column():
+            pregunta = gr.Textbox(label="Pregunta (opcional)", lines=2,
+                                  placeholder="¿Puedo hacer la residencia junto con el servicio social?")
+            creditos_max = gr.Slider(20, 36, value=CREDITOS_MAX_SEM, step=1, label="Máximo de créditos por semestre")
+            max_semestres = gr.Slider(9, 14, value=MAX_SEMESTRES, step=1, label="Semestre límite")
+    boton = gr.Button("Generar guía", variant="primary")
+    estado = gr.Markdown()
+    with gr.Tab("Guía"):
+        salida_guia = gr.Textbox(label="Guía generada por el modelo", lines=16)
+    with gr.Tab("Plan por semestre"):
+        salida_plan = gr.Markdown()
+    with gr.Tab("Kardex leído"):
+        salida_kardex = gr.Dataframe(interactive=False)
+    with gr.Tab("Fragmentos recuperados"):
+        salida_frag = gr.Textbox(label="Contexto RAG", lines=18)
+
+    boton.click(fn=generar_guia, inputs=[archivo, pregunta, creditos_max, max_semestres],
+                outputs=[estado, salida_guia, salida_plan, salida_kardex, salida_frag])
 #endregion
 
 demo.launch()
